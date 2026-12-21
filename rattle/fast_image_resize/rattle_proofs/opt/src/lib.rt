@@ -1,0 +1,965 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! Roofline-optimized proved `#![total]` AVX2 SIMD kernels for `Cykooz/fast_image_resize` v6.2.0.
+//!
+//! Optimizations under fixed Regime A (0 LSB) and Regime B (0 ULP non-FMA) contracts:
+//! - Proved lane-exact `i32x8` / `i32x4` MAC & shift-clamp primitives (`mac_u8_i32x8`, `clip_u8_i32x8`, etc.)
+//! - Proved lane-exact `i64x4` MAC & shift-clamp primitives (`mac_u16_i64x4`, `clip_u16_i64x4`)
+//! - Proved lane-exact non-FMA `f64x4` MAC primitive (`mac_f64x4`)
+//! - `vert_conv_u8_opt`: row-major 32-byte (`4 x i32x8`) + 8-byte (`i32x8`) AVX2 pass
+//! - `horiz_conv_u8x4_opt`: 4-row batched, 2-pixel-unrolled `i32x8` AVX2 RGBA convolution
+//! - `horiz_conv_u8x1_opt`: 4-row batched, 8-tap `i32x8` AVX2 grayscale convolution
+//! - `horiz_conv_u16x1_opt`: 4-row batched, 4-tap `i64x4` AVX2 U16 convolution
+//! - `vert_conv_u16_opt`: row-major 16-wide (`4 x i64x4`) + 4-wide (`i64x4`) AVX2 pass
+//! - `horiz_conv_f32x1_opt`: 4-row-in-lanes `f64x4` exact-order non-FMA AVX2 pass (0 ULP)
+//! - `vert_conv_f32_opt`: row-major 16-wide (`4 x f64x4`) + 4-wide (`f64x4`) exact-order non-FMA AVX2 pass (0 ULP)
+
+use core::simd::prelude::*;
+use fast_image_resize_base::{
+    clip_u16_scalar, clip_u8_scalar, f32_to_f64, f64_to_f32, mac_f64_scalar, mac_i32_scalar,
+    mac_i64_scalar, plan_entry, row_offset,
+};
+
+ghost { from RattleIntegers.Integer use pos };
+
+// ============================================================================
+// Unchecked SIMD Slice Load / Store Helpers (Zero Bounds Checks / Zero ud2)
+// ============================================================================
+
+#[inline(always)]
+fn load_u8x8(s: &[u8], off: usize) -> u8x8
+    requires { off + 8 ≤ length s.now }
+{
+    unsafe { u8x8::from_slice_unchecked(s.split_at_unchecked(off).1) }
+}
+
+#[inline(always)]
+fn store_u8x8(s: &mut [u8], off: usize, v: u8x8)
+    requires { off + 8 ≤ length s.old }
+    ensures { length s.new ≡ length s.old }
+{
+    unsafe { v.copy_to_slice_unchecked(s.split_at_mut_unchecked(off).1) };
+}
+
+#[inline(always)]
+fn load_u8x4(s: &[u8], off: usize) -> u8x4
+    requires { off + 4 ≤ length s.now }
+{
+    unsafe { u8x4::from_slice_unchecked(s.split_at_unchecked(off).1) }
+}
+
+#[inline(always)]
+fn store_u8x4(s: &mut [u8], off: usize, v: u8x4)
+    requires { off + 4 ≤ length s.old }
+    ensures { length s.new ≡ length s.old }
+{
+    unsafe { v.copy_to_slice_unchecked(s.split_at_mut_unchecked(off).1) };
+}
+
+#[inline(always)]
+fn load_i16x8(s: &[i16], off: usize) -> i16x8
+    requires { off + 8 ≤ length s.now }
+{
+    unsafe { i16x8::from_slice_unchecked(s.split_at_unchecked(off).1) }
+}
+
+#[inline(always)]
+fn load_u16x4(s: &[u16], off: usize) -> u16x4
+    requires { off + 4 ≤ length s.now }
+{
+    unsafe { u16x4::from_slice_unchecked(s.split_at_unchecked(off).1) }
+}
+
+#[inline(always)]
+fn store_u16x4(s: &mut [u16], off: usize, v: u16x4)
+    requires { off + 4 ≤ length s.old }
+    ensures { length s.new ≡ length s.old }
+{
+    unsafe { v.copy_to_slice_unchecked(s.split_at_mut_unchecked(off).1) };
+}
+
+#[inline(always)]
+fn load_i32x4(s: &[i32], off: usize) -> i32x4
+    requires { off + 4 ≤ length s.now }
+{
+    unsafe { i32x4::from_slice_unchecked(s.split_at_unchecked(off).1) }
+}
+
+#[inline(always)]
+fn load_f32x4(s: &[f32], off: usize) -> f32x4
+    requires { off + 4 ≤ length s.now }
+{
+    unsafe { f32x4::from_slice_unchecked(s.split_at_unchecked(off).1) }
+}
+
+#[inline(always)]
+fn store_f32x4(s: &mut [f32], off: usize, v: f32x4)
+    requires { off + 4 ≤ length s.old }
+    ensures { length s.new ≡ length s.old }
+{
+    unsafe { v.copy_to_slice_unchecked(s.split_at_mut_unchecked(off).1) };
+}
+
+// ============================================================================
+// Proved Lane-Exact AVX2 SIMD Primitives (Regime A & Regime B)
+// ============================================================================
+
+#[inline(always)]
+pub fn mac_u8_i32x8(acc: i32x8, s: u8x8, k: i32x8) -> i32x8
+    ensures {
+        (l : ℕ) → l < 8 →
+            specs.lane_z result l
+            ≡ specs.mac_i32_spec (specs.lane_z acc l) (specs.lane_u s l) (specs.lane_z k l)
+    }
+{
+    let si = s.cast::<i32>();
+    let prod = si * k;
+    acc + prod
+}
+
+#[inline(always)]
+pub fn mac_u8_i32x4(acc: i32x4, s: u8x4, k: i32x4) -> i32x4
+    ensures {
+        (l : ℕ) → l < 4 →
+            specs.lane_z result l
+            ≡ specs.mac_i32_spec (specs.lane_z acc l) (specs.lane_u s l) (specs.lane_z k l)
+    }
+{
+    let si = s.cast::<i32>();
+    let prod = si * k;
+    acc + prod
+}
+
+#[inline(always)]
+pub fn clip_u8_i32x8(v: i32x8, vprec: i32x8, precision: u8) -> u8x8
+    requires {
+        (1 ≤ precision)
+        × (precision ≤ 30)
+        × ((l : ℕ) → l < 8 → specs.lane_z vprec l ≡ pos precision)
+    }
+    ensures {
+        (l : ℕ) → l < 8 →
+            specs.lane_u result l ≡ specs.clip_u8_spec (specs.lane_z v l) precision
+    }
+{
+    let shifted = v >> vprec;
+    let lo = shifted.simd_max(i32x8::splat(0));
+    let hi = lo.simd_min(i32x8::splat(255));
+    hi.cast::<u8>()
+}
+
+#[inline(always)]
+pub fn clip_u8_i32x4(v: i32x4, vprec: i32x4, precision: u8) -> u8x4
+    requires {
+        (1 ≤ precision)
+        × (precision ≤ 30)
+        × ((l : ℕ) → l < 4 → specs.lane_z vprec l ≡ pos precision)
+    }
+    ensures {
+        (l : ℕ) → l < 4 →
+            specs.lane_u result l ≡ specs.clip_u8_spec (specs.lane_z v l) precision
+    }
+{
+    let shifted = v >> vprec;
+    let lo = shifted.simd_max(i32x4::splat(0));
+    let hi = lo.simd_min(i32x4::splat(255));
+    hi.cast::<u8>()
+}
+
+#[inline(always)]
+pub fn fold_i32x8_to_i32x4(v: i32x8) -> i32x4
+    ensures {
+        (l : ℕ) → l < 4 →
+            specs.lane_z result l
+            ≡ specs.i32_lane_add (specs.lane_z v l) (specs.lane_z v (l + 4))
+    }
+{
+    let a = v.to_array();
+    let lo = i32x4::from_array([a[0], a[1], a[2], a[3]]);
+    let hi = i32x4::from_array([a[4], a[5], a[6], a[7]]);
+    lo + hi
+}
+
+#[inline(always)]
+pub fn mac_u16_i64x4(acc: i64x4, s: u16x4, k: i64x4) -> i64x4
+    ensures {
+        (l : ℕ) → l < 4 →
+            specs.lane_z result l
+            ≡ specs.mac_i64_spec (specs.lane_z acc l) (specs.lane_u s l) (specs.lane_z k l)
+    }
+{
+    let si = s.cast::<i64>();
+    let prod = si * k;
+    acc + prod
+}
+
+#[inline(always)]
+pub fn clip_u16_i64x4(v: i64x4, vprec: i64x4, precision: u8) -> u16x4
+    requires {
+        (1 ≤ precision)
+        × (precision ≤ 62)
+        × ((l : ℕ) → l < 4 → specs.lane_z vprec l ≡ pos precision)
+    }
+    ensures {
+        (l : ℕ) → l < 4 →
+            specs.lane_u result l ≡ specs.clip_u16_spec (specs.lane_z v l) precision
+    }
+{
+    let shifted = v >> vprec;
+    let lo = shifted.simd_max(i64x4::splat(0));
+    let hi = lo.simd_min(i64x4::splat(65535));
+    hi.cast::<u16>()
+}
+
+#[inline(always)]
+fn f32x4_to_f64x4(v: f32x4) -> f64x4 {
+    let a = v.to_array();
+    f64x4::from_array([
+        f32_to_f64(a[0]),
+        f32_to_f64(a[1]),
+        f32_to_f64(a[2]),
+        f32_to_f64(a[3]),
+    ])
+}
+
+#[inline(always)]
+fn f64x4_to_f32x4(v: f64x4) -> f32x4 {
+    let a = v.to_array();
+    f32x4::from_array([
+        f64_to_f32(a[0]),
+        f64_to_f32(a[1]),
+        f64_to_f32(a[2]),
+        f64_to_f32(a[3]),
+    ])
+}
+
+#[inline(always)]
+pub fn mac_f64x4(acc: f64x4, s: f64x4, k: f64x4) -> f64x4
+    ensures {
+        (l : ℕ) → l < 4 →
+            specs.clane_f64 result l
+            ≡ specs.mac_f64_spec (specs.lane_f64 acc l) (specs.lane_f64 s l) (specs.lane_f64 k l)
+    }
+{
+    let prod = s * k;
+    acc + prod
+}
+
+// ============================================================================
+// 1. Vertical Convolution: U8 / U8x4 (32-byte & 8-byte AVX2 i32x8)
+// ============================================================================
+
+#[inline(never)]
+pub fn vert_conv_u8_opt(
+    src: &[u8],
+    src_row_bytes: usize,
+    src_height: usize,
+    x_byte_offset: usize,
+    dst: &mut [u8],
+    dst_row_bytes: usize,
+    dst_height: usize,
+    starts: &[u32],
+    offsets: &[u32],
+    sizes: &[u32],
+    weights: &[i16],
+    precision: u8,
+)
+    requires {
+        (1 ≤ precision)
+        × (precision ≤ 30)
+        × (x_byte_offset + dst_row_bytes ≤ src_row_bytes)
+        × (src_height * src_row_bytes ≤ length src.now)
+        × (dst_height * dst_row_bytes ≤ length dst.old)
+        × (dst_height ≤ length starts.now)
+        × (dst_height ≤ length offsets.now)
+        × (dst_height ≤ length sizes.now)
+        × specs.ValidPlan1D starts.now offsets.now sizes.now (length weights.now) src_height dst_height
+    }
+    ensures { length dst.new ≡ length dst.old }
+{
+    let initial = 1i32 << ((precision - 1) as u32);
+    let vinit = i32x8::splat(initial);
+    let vprec = i32x8::splat(precision as i32);
+    let mut dy: usize = 0;
+    'dy_loop: while dy < dst_height {
+        let (first_y, off, sz) =
+            plan_entry(starts, offsets, sizes, dy, dst_height, src_height, weights.len());
+        let dst_row_base = row_offset(dy, dst_height, dst_row_bytes, dst.len());
+        let mut x: usize = 0;
+        'x8_loop: while x + 8 <= dst_row_bytes {
+            let mut a0 = vinit;
+            let mut i: usize = 0;
+            'k8_loop: while i < sz {
+                let sy = first_y + i;
+                let sb = row_offset(sy, src_height, src_row_bytes, src.len()) + x_byte_offset + x;
+                let vk = i32x8::splat(weights[off + i] as i32);
+                a0 = mac_u8_i32x8(a0, load_u8x8(src, sb), vk);
+                i += 1;
+            }
+            store_u8x8(dst, dst_row_base + x, clip_u8_i32x8(a0, vprec, precision));
+            x += 8;
+        }
+        'x1_loop: while x < dst_row_bytes {
+            let mut acc = initial;
+            let mut i: usize = 0;
+            'k1_loop: while i < sz {
+                let sy = first_y + i;
+                let sb = row_offset(sy, src_height, src_row_bytes, src.len());
+                acc = mac_i32_scalar(acc, src[sb + x_byte_offset + x], weights[off + i]);
+                i += 1;
+            }
+            dst[dst_row_base + x] = clip_u8_scalar(acc, precision);
+            x += 1;
+        }
+        dy += 1;
+    }
+}
+
+// ============================================================================
+// 2. Horizontal Convolution: U8x4 (4-row batched, 2-pixel i32x8 AVX2)
+// ============================================================================
+
+#[inline(never)]
+pub fn horiz_conv_u8x4_opt(
+    src: &[u8],
+    src_width: usize,
+    src_y_offset: usize,
+    dst: &mut [u8],
+    dst_width: usize,
+    height: usize,
+    starts: &[u32],
+    offsets: &[u32],
+    sizes: &[u32],
+    weights: &[i16],
+    precision: u8,
+)
+    requires {
+        (1 ≤ precision)
+        × (precision ≤ 30)
+        × (src_width ≤ 268435456)
+        × (dst_width ≤ 268435456)
+        × (src_y_offset + height ≤ 1073741824)
+        × ((src_y_offset + height) * (src_width * 4) ≤ length src.now)
+        × (height * (dst_width * 4) ≤ length dst.old)
+        × (dst_width ≤ length starts.now)
+        × (dst_width ≤ length offsets.now)
+        × (dst_width ≤ length sizes.now)
+        × specs.ValidPlan1D starts.now offsets.now sizes.now (length weights.now) src_width dst_width
+    }
+    ensures { length dst.new ≡ length dst.old }
+{
+    let initial = 1i32 << ((precision - 1) as u32);
+    let vinit8 = i32x8::from_array([initial, initial, initial, initial, 0, 0, 0, 0]);
+    let vprec4 = i32x4::splat(precision as i32);
+    let src_stride = src_width * 4;
+    let dst_stride = dst_width * 4;
+    let src_limit = src_y_offset + height;
+    let mut y: usize = 0;
+
+    'y4_loop: while y + 4 <= height {
+        let sb0 = row_offset(src_y_offset + y, src_limit, src_stride, src.len());
+        let sb1 = row_offset(src_y_offset + y + 1, src_limit, src_stride, src.len());
+        let sb2 = row_offset(src_y_offset + y + 2, src_limit, src_stride, src.len());
+        let sb3 = row_offset(src_y_offset + y + 3, src_limit, src_stride, src.len());
+        let db0 = row_offset(y, height, dst_stride, dst.len());
+        let db1 = row_offset(y + 1, height, dst_stride, dst.len());
+        let db2 = row_offset(y + 2, height, dst_stride, dst.len());
+        let db3 = row_offset(y + 3, height, dst_stride, dst.len());
+        let mut dx: usize = 0;
+        'dx4_loop: while dx < dst_width {
+            let (first_x, off, sz) =
+                plan_entry(starts, offsets, sizes, dx, dst_width, src_width, weights.len());
+            let mut a0 = vinit8;
+            let mut a1 = vinit8;
+            let mut a2 = vinit8;
+            let mut a3 = vinit8;
+            let mut i: usize = 0;
+            'k42_loop: while i + 2 <= sz {
+                let k0 = weights[off + i] as i32;
+                let k1 = weights[off + i + 1] as i32;
+                let vk = i32x8::from_array([k0, k0, k0, k0, k1, k1, k1, k1]);
+                let px = (first_x + i) * 4;
+                a0 = mac_u8_i32x8(a0, load_u8x8(src, sb0 + px), vk);
+                a1 = mac_u8_i32x8(a1, load_u8x8(src, sb1 + px), vk);
+                a2 = mac_u8_i32x8(a2, load_u8x8(src, sb2 + px), vk);
+                a3 = mac_u8_i32x8(a3, load_u8x8(src, sb3 + px), vk);
+                i += 2;
+            }
+            let mut s0 = fold_i32x8_to_i32x4(a0);
+            let mut s1 = fold_i32x8_to_i32x4(a1);
+            let mut s2 = fold_i32x8_to_i32x4(a2);
+            let mut s3 = fold_i32x8_to_i32x4(a3);
+            if i < sz {
+                let vk1 = i32x4::splat(weights[off + i] as i32);
+                let px = (first_x + i) * 4;
+                s0 = mac_u8_i32x4(s0, load_u8x4(src, sb0 + px), vk1);
+                s1 = mac_u8_i32x4(s1, load_u8x4(src, sb1 + px), vk1);
+                s2 = mac_u8_i32x4(s2, load_u8x4(src, sb2 + px), vk1);
+                s3 = mac_u8_i32x4(s3, load_u8x4(src, sb3 + px), vk1);
+            }
+            let dp = dx * 4;
+            store_u8x4(dst, db0 + dp, clip_u8_i32x4(s0, vprec4, precision));
+            store_u8x4(dst, db1 + dp, clip_u8_i32x4(s1, vprec4, precision));
+            store_u8x4(dst, db2 + dp, clip_u8_i32x4(s2, vprec4, precision));
+            store_u8x4(dst, db3 + dp, clip_u8_i32x4(s3, vprec4, precision));
+            dx += 1;
+        }
+        y += 4;
+    }
+
+    'y1_loop: while y < height {
+        let sb0 = row_offset(src_y_offset + y, src_limit, src_stride, src.len());
+        let db0 = row_offset(y, height, dst_stride, dst.len());
+        let mut dx: usize = 0;
+        'dx1_loop: while dx < dst_width {
+            let (first_x, off, sz) =
+                plan_entry(starts, offsets, sizes, dx, dst_width, src_width, weights.len());
+            let mut a0 = vinit8;
+            let mut i: usize = 0;
+            'k12_loop: while i + 2 <= sz {
+                let k0 = weights[off + i] as i32;
+                let k1 = weights[off + i + 1] as i32;
+                let vk = i32x8::from_array([k0, k0, k0, k0, k1, k1, k1, k1]);
+                let px = (first_x + i) * 4;
+                a0 = mac_u8_i32x8(a0, load_u8x8(src, sb0 + px), vk);
+                i += 2;
+            }
+            let mut s0 = fold_i32x8_to_i32x4(a0);
+            if i < sz {
+                let vk1 = i32x4::splat(weights[off + i] as i32);
+                let px = (first_x + i) * 4;
+                s0 = mac_u8_i32x4(s0, load_u8x4(src, sb0 + px), vk1);
+            }
+            store_u8x4(dst, db0 + dx * 4, clip_u8_i32x4(s0, vprec4, precision));
+            dx += 1;
+        }
+        y += 1;
+    }
+}
+
+// ============================================================================
+// 3. Horizontal Convolution: U8x1 (4-row batched, 8-tap i32x8 AVX2)
+// ============================================================================
+
+#[inline(never)]
+pub fn horiz_conv_u8x1_opt(
+    src: &[u8],
+    src_width: usize,
+    src_y_offset: usize,
+    dst: &mut [u8],
+    dst_width: usize,
+    height: usize,
+    starts: &[u32],
+    offsets: &[u32],
+    sizes: &[u32],
+    weights: &[i16],
+    precision: u8,
+)
+    requires {
+        (1 ≤ precision)
+        × (precision ≤ 30)
+        × (src_y_offset + height ≤ 1073741824)
+        × ((src_y_offset + height) * src_width ≤ length src.now)
+        × (height * dst_width ≤ length dst.old)
+        × (dst_width ≤ length starts.now)
+        × (dst_width ≤ length offsets.now)
+        × (dst_width ≤ length sizes.now)
+        × specs.ValidPlan1D starts.now offsets.now sizes.now (length weights.now) src_width dst_width
+    }
+    ensures { length dst.new ≡ length dst.old }
+{
+    let initial = 1i32 << ((precision - 1) as u32);
+    let vzero = i32x8::splat(0);
+    let src_limit = src_y_offset + height;
+    let mut y: usize = 0;
+
+    'y4_loop: while y + 4 <= height {
+        let sb0 = row_offset(src_y_offset + y, src_limit, src_width, src.len());
+        let sb1 = row_offset(src_y_offset + y + 1, src_limit, src_width, src.len());
+        let sb2 = row_offset(src_y_offset + y + 2, src_limit, src_width, src.len());
+        let sb3 = row_offset(src_y_offset + y + 3, src_limit, src_width, src.len());
+        let db0 = row_offset(y, height, dst_width, dst.len());
+        let db1 = row_offset(y + 1, height, dst_width, dst.len());
+        let db2 = row_offset(y + 2, height, dst_width, dst.len());
+        let db3 = row_offset(y + 3, height, dst_width, dst.len());
+        let mut dx: usize = 0;
+        'dx4_loop: while dx < dst_width {
+            let (first_x, off, sz) =
+                plan_entry(starts, offsets, sizes, dx, dst_width, src_width, weights.len());
+            let mut a0 = vzero;
+            let mut a1 = vzero;
+            let mut a2 = vzero;
+            let mut a3 = vzero;
+            let mut i: usize = 0;
+            'k48_loop: while i + 8 <= sz {
+                let vk = load_i16x8(weights, off + i).cast::<i32>();
+                let px = first_x + i;
+                a0 = mac_u8_i32x8(a0, load_u8x8(src, sb0 + px), vk);
+                a1 = mac_u8_i32x8(a1, load_u8x8(src, sb1 + px), vk);
+                a2 = mac_u8_i32x8(a2, load_u8x8(src, sb2 + px), vk);
+                a3 = mac_u8_i32x8(a3, load_u8x8(src, sb3 + px), vk);
+                i += 8;
+            }
+            let mut s0 = initial.wrapping_add(a0.reduce_sum());
+            let mut s1 = initial.wrapping_add(a1.reduce_sum());
+            let mut s2 = initial.wrapping_add(a2.reduce_sum());
+            let mut s3 = initial.wrapping_add(a3.reduce_sum());
+            'k41_loop: while i < sz {
+                let k = weights[off + i];
+                let px = first_x + i;
+                s0 = mac_i32_scalar(s0, src[sb0 + px], k);
+                s1 = mac_i32_scalar(s1, src[sb1 + px], k);
+                s2 = mac_i32_scalar(s2, src[sb2 + px], k);
+                s3 = mac_i32_scalar(s3, src[sb3 + px], k);
+                i += 1;
+            }
+            dst[db0 + dx] = clip_u8_scalar(s0, precision);
+            dst[db1 + dx] = clip_u8_scalar(s1, precision);
+            dst[db2 + dx] = clip_u8_scalar(s2, precision);
+            dst[db3 + dx] = clip_u8_scalar(s3, precision);
+            dx += 1;
+        }
+        y += 4;
+    }
+
+    'y1_loop: while y < height {
+        let sb0 = row_offset(src_y_offset + y, src_limit, src_width, src.len());
+        let db0 = row_offset(y, height, dst_width, dst.len());
+        let mut dx: usize = 0;
+        'dx1_loop: while dx < dst_width {
+            let (first_x, off, sz) =
+                plan_entry(starts, offsets, sizes, dx, dst_width, src_width, weights.len());
+            let mut a0 = vzero;
+            let mut i: usize = 0;
+            'k18_loop: while i + 8 <= sz {
+                let vk = load_i16x8(weights, off + i).cast::<i32>();
+                a0 = mac_u8_i32x8(a0, load_u8x8(src, sb0 + first_x + i), vk);
+                i += 8;
+            }
+            let mut s0 = initial.wrapping_add(a0.reduce_sum());
+            'k11_loop: while i < sz {
+                s0 = mac_i32_scalar(s0, src[sb0 + first_x + i], weights[off + i]);
+                i += 1;
+            }
+            dst[db0 + dx] = clip_u8_scalar(s0, precision);
+            dx += 1;
+        }
+        y += 1;
+    }
+}
+
+// ============================================================================
+// 4. Horizontal Convolution: U16x1 (4-row batched, 4-tap i64x4 AVX2)
+// ============================================================================
+
+#[inline(never)]
+pub fn horiz_conv_u16x1_opt(
+    src: &[u16],
+    src_width: usize,
+    src_y_offset: usize,
+    dst: &mut [u16],
+    dst_width: usize,
+    height: usize,
+    starts: &[u32],
+    offsets: &[u32],
+    sizes: &[u32],
+    weights: &[i32],
+    precision: u8,
+)
+    requires {
+        (1 ≤ precision)
+        × (precision ≤ 62)
+        × (src_y_offset + height ≤ 1073741824)
+        × ((src_y_offset + height) * src_width ≤ length src.now)
+        × (height * dst_width ≤ length dst.old)
+        × (dst_width ≤ length starts.now)
+        × (dst_width ≤ length offsets.now)
+        × (dst_width ≤ length sizes.now)
+        × specs.ValidPlan1D starts.now offsets.now sizes.now (length weights.now) src_width dst_width
+    }
+    ensures { length dst.new ≡ length dst.old }
+{
+    let initial = 1i64 << ((precision - 1) as u32);
+    let vzero = i64x4::splat(0);
+    let src_limit = src_y_offset + height;
+    let mut y: usize = 0;
+
+    'y4_loop: while y + 4 <= height {
+        let sb0 = row_offset(src_y_offset + y, src_limit, src_width, src.len());
+        let sb1 = row_offset(src_y_offset + y + 1, src_limit, src_width, src.len());
+        let sb2 = row_offset(src_y_offset + y + 2, src_limit, src_width, src.len());
+        let sb3 = row_offset(src_y_offset + y + 3, src_limit, src_width, src.len());
+        let db0 = row_offset(y, height, dst_width, dst.len());
+        let db1 = row_offset(y + 1, height, dst_width, dst.len());
+        let db2 = row_offset(y + 2, height, dst_width, dst.len());
+        let db3 = row_offset(y + 3, height, dst_width, dst.len());
+        let mut dx: usize = 0;
+        'dx4_loop: while dx < dst_width {
+            let (first_x, off, sz) =
+                plan_entry(starts, offsets, sizes, dx, dst_width, src_width, weights.len());
+            let mut a0 = vzero;
+            let mut a1 = vzero;
+            let mut a2 = vzero;
+            let mut a3 = vzero;
+            let mut i: usize = 0;
+            'k44_loop: while i + 4 <= sz {
+                let vk = load_i32x4(weights, off + i).cast::<i64>();
+                let px = first_x + i;
+                a0 = mac_u16_i64x4(a0, load_u16x4(src, sb0 + px), vk);
+                a1 = mac_u16_i64x4(a1, load_u16x4(src, sb1 + px), vk);
+                a2 = mac_u16_i64x4(a2, load_u16x4(src, sb2 + px), vk);
+                a3 = mac_u16_i64x4(a3, load_u16x4(src, sb3 + px), vk);
+                i += 4;
+            }
+            let mut s0 = initial.wrapping_add(a0.reduce_sum());
+            let mut s1 = initial.wrapping_add(a1.reduce_sum());
+            let mut s2 = initial.wrapping_add(a2.reduce_sum());
+            let mut s3 = initial.wrapping_add(a3.reduce_sum());
+            'k41_loop: while i < sz {
+                let k = weights[off + i];
+                let px = first_x + i;
+                s0 = mac_i64_scalar(s0, src[sb0 + px], k);
+                s1 = mac_i64_scalar(s1, src[sb1 + px], k);
+                s2 = mac_i64_scalar(s2, src[sb2 + px], k);
+                s3 = mac_i64_scalar(s3, src[sb3 + px], k);
+                i += 1;
+            }
+            dst[db0 + dx] = clip_u16_scalar(s0, precision);
+            dst[db1 + dx] = clip_u16_scalar(s1, precision);
+            dst[db2 + dx] = clip_u16_scalar(s2, precision);
+            dst[db3 + dx] = clip_u16_scalar(s3, precision);
+            dx += 1;
+        }
+        y += 4;
+    }
+
+    'y1_loop: while y < height {
+        let sb0 = row_offset(src_y_offset + y, src_limit, src_width, src.len());
+        let db0 = row_offset(y, height, dst_width, dst.len());
+        let mut dx: usize = 0;
+        'dx1_loop: while dx < dst_width {
+            let (first_x, off, sz) =
+                plan_entry(starts, offsets, sizes, dx, dst_width, src_width, weights.len());
+            let mut a0 = vzero;
+            let mut i: usize = 0;
+            'k14_loop: while i + 4 <= sz {
+                let vk = load_i32x4(weights, off + i).cast::<i64>();
+                a0 = mac_u16_i64x4(a0, load_u16x4(src, sb0 + first_x + i), vk);
+                i += 4;
+            }
+            let mut s0 = initial.wrapping_add(a0.reduce_sum());
+            'k11_loop: while i < sz {
+                s0 = mac_i64_scalar(s0, src[sb0 + first_x + i], weights[off + i]);
+                i += 1;
+            }
+            dst[db0 + dx] = clip_u16_scalar(s0, precision);
+            dx += 1;
+        }
+        y += 1;
+    }
+}
+
+// ============================================================================
+// 5. Vertical Convolution: U16 (16-wide & 4-wide AVX2 i64x4)
+// ============================================================================
+
+#[inline(never)]
+pub fn vert_conv_u16_opt(
+    src: &[u16],
+    src_width: usize,
+    src_height: usize,
+    x_offset: usize,
+    dst: &mut [u16],
+    dst_width: usize,
+    dst_height: usize,
+    starts: &[u32],
+    offsets: &[u32],
+    sizes: &[u32],
+    weights: &[i32],
+    precision: u8,
+)
+    requires {
+        (1 ≤ precision)
+        × (precision ≤ 62)
+        × (x_offset + dst_width ≤ src_width)
+        × (src_height * src_width ≤ length src.now)
+        × (dst_height * dst_width ≤ length dst.old)
+        × (dst_height ≤ length starts.now)
+        × (dst_height ≤ length offsets.now)
+        × (dst_height ≤ length sizes.now)
+        × specs.ValidPlan1D starts.now offsets.now sizes.now (length weights.now) src_height dst_height
+    }
+    ensures { length dst.new ≡ length dst.old }
+{
+    let initial = 1i64 << ((precision - 1) as u32);
+    let vinit = i64x4::splat(initial);
+    let vprec = i64x4::splat(precision as i64);
+    let mut dy: usize = 0;
+    'dy_loop: while dy < dst_height {
+        let (first_y, off, sz) =
+            plan_entry(starts, offsets, sizes, dy, dst_height, src_height, weights.len());
+        let dst_row_base = row_offset(dy, dst_height, dst_width, dst.len());
+        let mut x: usize = 0;
+        'x16_loop: while x + 16 <= dst_width {
+            let mut a0 = vinit;
+            let mut a1 = vinit;
+            let mut a2 = vinit;
+            let mut a3 = vinit;
+            let mut i: usize = 0;
+            'k16_loop: while i < sz {
+                let sy = first_y + i;
+                let sb = row_offset(sy, src_height, src_width, src.len()) + x_offset + x;
+                let vk = i64x4::splat(weights[off + i] as i64);
+                a0 = mac_u16_i64x4(a0, load_u16x4(src, sb), vk);
+                a1 = mac_u16_i64x4(a1, load_u16x4(src, sb + 4), vk);
+                a2 = mac_u16_i64x4(a2, load_u16x4(src, sb + 8), vk);
+                a3 = mac_u16_i64x4(a3, load_u16x4(src, sb + 12), vk);
+                i += 1;
+            }
+            store_u16x4(dst, dst_row_base + x, clip_u16_i64x4(a0, vprec, precision));
+            store_u16x4(dst, dst_row_base + x + 4, clip_u16_i64x4(a1, vprec, precision));
+            store_u16x4(dst, dst_row_base + x + 8, clip_u16_i64x4(a2, vprec, precision));
+            store_u16x4(dst, dst_row_base + x + 12, clip_u16_i64x4(a3, vprec, precision));
+            x += 16;
+        }
+        'x4_loop: while x + 4 <= dst_width {
+            let mut a0 = vinit;
+            let mut i: usize = 0;
+            'k4_loop: while i < sz {
+                let sy = first_y + i;
+                let sb = row_offset(sy, src_height, src_width, src.len()) + x_offset + x;
+                let vk = i64x4::splat(weights[off + i] as i64);
+                a0 = mac_u16_i64x4(a0, load_u16x4(src, sb), vk);
+                i += 1;
+            }
+            store_u16x4(dst, dst_row_base + x, clip_u16_i64x4(a0, vprec, precision));
+            x += 4;
+        }
+        'x1_loop: while x < dst_width {
+            let mut acc = initial;
+            let mut i: usize = 0;
+            'k1_loop: while i < sz {
+                let sy = first_y + i;
+                let sb = row_offset(sy, src_height, src_width, src.len());
+                acc = mac_i64_scalar(acc, src[sb + x_offset + x], weights[off + i]);
+                i += 1;
+            }
+            dst[dst_row_base + x] = clip_u16_scalar(acc, precision);
+            x += 1;
+        }
+        dy += 1;
+    }
+}
+
+// ============================================================================
+// 6. Horizontal Convolution: F32x1 (4-row-in-lanes f64x4 exact non-FMA, 0 ULP)
+// ============================================================================
+
+#[inline(never)]
+pub fn horiz_conv_f32x1_opt(
+    src: &[f32],
+    src_width: usize,
+    src_y_offset: usize,
+    dst: &mut [f32],
+    dst_width: usize,
+    height: usize,
+    starts: &[u32],
+    offsets: &[u32],
+    sizes: &[u32],
+    weights: &[f64],
+)
+    requires {
+        (src_y_offset + height ≤ 1073741824)
+        × ((src_y_offset + height) * src_width ≤ length src.now)
+        × (height * dst_width ≤ length dst.old)
+        × (dst_width ≤ length starts.now)
+        × (dst_width ≤ length offsets.now)
+        × (dst_width ≤ length sizes.now)
+        × specs.ValidPlan1D starts.now offsets.now sizes.now (length weights.now) src_width dst_width
+    }
+    ensures { length dst.new ≡ length dst.old }
+{
+    let vzero = f64x4::splat(0.0);
+    let src_limit = src_y_offset + height;
+    let mut y: usize = 0;
+
+    'y4_loop: while y + 4 <= height {
+        let sb0 = row_offset(src_y_offset + y, src_limit, src_width, src.len());
+        let sb1 = row_offset(src_y_offset + y + 1, src_limit, src_width, src.len());
+        let sb2 = row_offset(src_y_offset + y + 2, src_limit, src_width, src.len());
+        let sb3 = row_offset(src_y_offset + y + 3, src_limit, src_width, src.len());
+        let db0 = row_offset(y, height, dst_width, dst.len());
+        let db1 = row_offset(y + 1, height, dst_width, dst.len());
+        let db2 = row_offset(y + 2, height, dst_width, dst.len());
+        let db3 = row_offset(y + 3, height, dst_width, dst.len());
+        let mut dx: usize = 0;
+        'dx4_loop: while dx < dst_width {
+            let (first_x, off, sz) =
+                plan_entry(starts, offsets, sizes, dx, dst_width, src_width, weights.len());
+            let mut ss = vzero;
+            let mut i: usize = 0;
+            'k4_loop: while i < sz {
+                let px = first_x + i;
+                let vs = f64x4::from_array([
+                    f32_to_f64(src[sb0 + px]),
+                    f32_to_f64(src[sb1 + px]),
+                    f32_to_f64(src[sb2 + px]),
+                    f32_to_f64(src[sb3 + px]),
+                ]);
+                let vk = f64x4::splat(weights[off + i]);
+                ss = mac_f64x4(ss, vs, vk);
+                i += 1;
+            }
+            let out = ss.to_array();
+            dst[db0 + dx] = f64_to_f32(out[0]);
+            dst[db1 + dx] = f64_to_f32(out[1]);
+            dst[db2 + dx] = f64_to_f32(out[2]);
+            dst[db3 + dx] = f64_to_f32(out[3]);
+            dx += 1;
+        }
+        y += 4;
+    }
+
+    'y1_loop: while y < height {
+        let sb0 = row_offset(src_y_offset + y, src_limit, src_width, src.len());
+        let db0 = row_offset(y, height, dst_width, dst.len());
+        let mut dx: usize = 0;
+        'dx1_loop: while dx < dst_width {
+            let (first_x, off, sz) =
+                plan_entry(starts, offsets, sizes, dx, dst_width, src_width, weights.len());
+            let mut ss = 0.0f64;
+            let mut i: usize = 0;
+            'k1_loop: while i < sz {
+                ss = mac_f64_scalar(ss, f32_to_f64(src[sb0 + first_x + i]), weights[off + i]);
+                i += 1;
+            }
+            dst[db0 + dx] = f64_to_f32(ss);
+            dx += 1;
+        }
+        y += 1;
+    }
+}
+
+// ============================================================================
+// 7. Vertical Convolution: F32 (16-wide & 4-wide f64x4 exact non-FMA, 0 ULP)
+// ============================================================================
+
+#[inline(never)]
+pub fn vert_conv_f32_opt(
+    src: &[f32],
+    src_width: usize,
+    src_height: usize,
+    x_offset: usize,
+    dst: &mut [f32],
+    dst_width: usize,
+    dst_height: usize,
+    starts: &[u32],
+    offsets: &[u32],
+    sizes: &[u32],
+    weights: &[f64],
+)
+    requires {
+        (x_offset + dst_width ≤ src_width)
+        × (src_height * src_width ≤ length src.now)
+        × (dst_height * dst_width ≤ length dst.old)
+        × (dst_height ≤ length starts.now)
+        × (dst_height ≤ length offsets.now)
+        × (dst_height ≤ length sizes.now)
+        × specs.ValidPlan1D starts.now offsets.now sizes.now (length weights.now) src_height dst_height
+    }
+    ensures { length dst.new ≡ length dst.old }
+{
+    let vzero = f64x4::splat(0.0);
+    let mut dy: usize = 0;
+    'dy_loop: while dy < dst_height {
+        let (first_y, off, sz) =
+            plan_entry(starts, offsets, sizes, dy, dst_height, src_height, weights.len());
+        let dst_row_base = row_offset(dy, dst_height, dst_width, dst.len());
+        let mut x: usize = 0;
+        'x16_loop: while x + 16 <= dst_width {
+            let mut a0 = vzero;
+            let mut a1 = vzero;
+            let mut a2 = vzero;
+            let mut a3 = vzero;
+            let mut i: usize = 0;
+            'k16_loop: while i < sz {
+                let sy = first_y + i;
+                let sb = row_offset(sy, src_height, src_width, src.len()) + x_offset + x;
+                let vk = f64x4::splat(weights[off + i]);
+                a0 = mac_f64x4(a0, f32x4_to_f64x4(load_f32x4(src, sb)), vk);
+                a1 = mac_f64x4(a1, f32x4_to_f64x4(load_f32x4(src, sb + 4)), vk);
+                a2 = mac_f64x4(a2, f32x4_to_f64x4(load_f32x4(src, sb + 8)), vk);
+                a3 = mac_f64x4(a3, f32x4_to_f64x4(load_f32x4(src, sb + 12)), vk);
+                i += 1;
+            }
+            store_f32x4(dst, dst_row_base + x, f64x4_to_f32x4(a0));
+            store_f32x4(dst, dst_row_base + x + 4, f64x4_to_f32x4(a1));
+            store_f32x4(dst, dst_row_base + x + 8, f64x4_to_f32x4(a2));
+            store_f32x4(dst, dst_row_base + x + 12, f64x4_to_f32x4(a3));
+            x += 16;
+        }
+        'x4_loop: while x + 4 <= dst_width {
+            let mut a0 = vzero;
+            let mut i: usize = 0;
+            'k4_loop: while i < sz {
+                let sy = first_y + i;
+                let sb = row_offset(sy, src_height, src_width, src.len()) + x_offset + x;
+                let vk = f64x4::splat(weights[off + i]);
+                a0 = mac_f64x4(a0, f32x4_to_f64x4(load_f32x4(src, sb)), vk);
+                i += 1;
+            }
+            store_f32x4(dst, dst_row_base + x, f64x4_to_f32x4(a0));
+            x += 4;
+        }
+        'x1_loop: while x < dst_width {
+            let mut ss = 0.0f64;
+            let mut i: usize = 0;
+            'k1_loop: while i < sz {
+                let sy = first_y + i;
+                let sb = row_offset(sy, src_height, src_width, src.len());
+                ss = mac_f64_scalar(ss, f32_to_f64(src[sb + x_offset + x]), weights[off + i]);
+                i += 1;
+            }
+            dst[dst_row_base + x] = f64_to_f32(ss);
+            x += 1;
+        }
+        dy += 1;
+    }
+}
+
+#[test]
+fn test_opt_kernels_match_base()
+    panics_only_if { ⊤ }
+{
+    let src_u8: [u8; 64] = [
+        10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 170, 180, 190, 200,
+        210, 220, 230, 240, 15, 25, 35, 45, 55, 65, 75, 85, 200, 190, 180, 170, 160, 150, 140, 130,
+        120, 110, 100, 90, 80, 70, 60, 50, 40, 30, 20, 10, 5, 15, 25, 35, 45, 55, 65, 75, 85, 95,
+        105, 115,
+    ];
+    let mut dst_base: [u8; 32] = [0; 32];
+    let mut dst_opt: [u8; 32] = [0; 32];
+    let starts: [u32; 1] = [0];
+    let offsets: [u32; 1] = [0];
+    let sizes: [u32; 1] = [2];
+    let weights: [i16; 2] = [12, 4];
+    fast_image_resize_base::vert_conv_u8_base(
+        &src_u8, 32, 2, 0, &mut dst_base, 32, 1, &starts, &offsets, &sizes, &weights, 4,
+    );
+    vert_conv_u8_opt(
+        &src_u8, 32, 2, 0, &mut dst_opt, 32, 1, &starts, &offsets, &sizes, &weights, 4,
+    );
+    assert_eq!(dst_base[0], dst_opt[0]);
+    assert_eq!(dst_base[15], dst_opt[15]);
+    assert_eq!(dst_base[31], dst_opt[31]);
+
+    let vf = mac_f64x4(
+        f64x4::from_array([1.0, 2.0, 3.0, 4.0]),
+        f64x4::from_array([0.5, 1.5, 2.5, 3.5]),
+        f64x4::splat(2.0),
+    )
+    .to_array();
+    assert_eq!(vf[0], 2.0);
+    assert_eq!(vf[3], 11.0);
+}

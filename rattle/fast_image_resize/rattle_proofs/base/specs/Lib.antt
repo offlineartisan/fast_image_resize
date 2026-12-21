@@ -1,0 +1,50 @@
+-- Formal specifications for `fast_image_resize_base` (Cykooz/fast_image_resize v6.2.0):
+-- 1. Regime A (0 LSB): exact wrapping i32/i64 polyphase MAC & shift-clamp specs for U8/U8x4/U16
+-- 2. Regime B (0 ULP): exact IEEE-754 binary64 non-FMA MAC spec for F32
+-- 3. ValidPlan1D: flat polyphase filter plan bounds invariant
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Numbers.Simd use
+    i32 as lane_i32_ops, i64 as lane_i64_ops, u16 as lane_u16_ops, u8 as lane_u8_ops
+pub from RattleIeee.Arithmetic use add, mul
+pub from RattleIeee.Float use Float, binary64, canonicalize
+from RattleIntegers.Integer use pos, ℤ
+from native.List use get_or
+from std.List use List
+
+-- ============================================================================
+-- 1. Flat 1D polyphase plan validity predicate
+-- ============================================================================
+
+abbrev pub ValidPlan1D : List ℕ → List ℕ → List ℕ → ℕ → ℕ → ℕ → Type 0
+ValidPlan1D starts offsets sizes weights_len src_limit n =
+    (j : ℕ) → j < n →
+        (get_or starts j 0 + get_or sizes j 0 ≤ src_limit)
+        × (get_or offsets j 0 + get_or sizes j 0 ≤ weights_len)
+
+-- ============================================================================
+-- 2. Regime A: exact integer MAC and shift-clamp specifications (U8/U8x4 & U16)
+-- ============================================================================
+
+abbrev pub mac_i32_spec : ℤ → ℕ → ℤ → ℤ
+mac_i32_spec acc s k = lane_i32_ops.add acc (lane_i32_ops.mul (pos s) k)
+
+abbrev pub clip_u8_spec : ℤ → ℕ → ℕ
+clip_u8_spec v precision =
+    lane_u8_ops.from_number
+        (lane_i32_ops.min (lane_i32_ops.max (lane_i32_ops.shr v (pos precision)) (pos 0)) (pos 255))
+
+abbrev pub mac_i64_spec : ℤ → ℕ → ℤ → ℤ
+mac_i64_spec acc s k = lane_i64_ops.add acc (lane_i64_ops.mul (pos s) k)
+
+abbrev pub clip_u16_spec : ℤ → ℕ → ℕ
+clip_u16_spec v precision =
+    lane_u16_ops.from_number
+        (lane_i64_ops.min (lane_i64_ops.max (lane_i64_ops.shr v (pos precision)) (pos 0)) (pos 65535))
+
+-- ============================================================================
+-- 3. Regime B: exact IEEE-754 binary64 non-FMA MAC specification (F32)
+-- ============================================================================
+
+abbrev pub mac_f64_spec : Float → Float → Float → Float
+mac_f64_spec acc s k = add binary64 acc (mul binary64 s k)

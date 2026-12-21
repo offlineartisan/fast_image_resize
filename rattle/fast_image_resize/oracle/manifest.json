@@ -1,0 +1,82 @@
+{
+  "slug": "fast_image_resize",
+  "upstream_repo": "Cykooz/fast_image_resize",
+  "upstream_version": "6.2.0",
+  "upstream_commit": "e1e579831465b98a2e0e0b3835556a3bd1c2f97a",
+  "upstream_tests": "13 passed, 0 failed, 0 ignored (cargo test --lib --release)",
+  "compiler": "rustc 1.100.1 --release, CpuExtensions::None (portable scalar reference)",
+  "contracts": {
+    "u8_u8x4_polyphase": "Regime A: 0 LSB bit-exact u8 match vs upstream CpuExtensions::None Normalizer16 (vertical-first then horizontal 2-pass separable convolution, use_alpha=false)",
+    "u16_polyphase": "Regime A: 0 LSB bit-exact u16 match vs upstream CpuExtensions::None Normalizer32 (horizontal-first then vertical 2-pass separable convolution, use_alpha=false)",
+    "f32_polyphase": "Regime B: 0 ULP bit-exact IEEE-754 f32 match vs upstream CpuExtensions::None f64-accumulated separable convolution (horizontal-first then vertical, use_alpha=false)"
+  },
+  "fixtures": [
+    {
+      "name": "rgba_256x192_to_113x85_lanczos3",
+      "pixel_type": "U8x4",
+      "src": [256, 192],
+      "dst": [113, 85],
+      "filter": "Lanczos3",
+      "input": "inputs/rgba_256x192.bin",
+      "golden": "golden/rgba_256x192_to_113x85_lanczos3.bin"
+    },
+    {
+      "name": "rgba_64x48_to_150x110_catmull",
+      "pixel_type": "U8x4",
+      "src": [64, 48],
+      "dst": [150, 110],
+      "filter": "CatmullRom",
+      "input": "inputs/rgba_64x48.bin",
+      "golden": "golden/rgba_64x48_to_150x110_catmull.bin"
+    },
+    {
+      "name": "rgba_128x96_to_64x48_bilinear",
+      "pixel_type": "U8x4",
+      "src": [128, 96],
+      "dst": [64, 48],
+      "filter": "Bilinear",
+      "input": "inputs/rgba_128x96.bin",
+      "golden": "golden/rgba_128x96_to_64x48_bilinear.bin"
+    },
+    {
+      "name": "gray_u8_256x192_to_96x72_lanczos3",
+      "pixel_type": "U8",
+      "src": [256, 192],
+      "dst": [96, 72],
+      "filter": "Lanczos3",
+      "input": "inputs/gray_u8_256x192.bin",
+      "golden": "golden/gray_u8_256x192_to_96x72_lanczos3.bin"
+    },
+    {
+      "name": "gray_u16_192x128_to_80x60_catmull",
+      "pixel_type": "U16",
+      "src": [192, 128],
+      "dst": [80, 60],
+      "filter": "CatmullRom",
+      "input": "inputs/gray_u16_192x128.bin",
+      "golden": "golden/gray_u16_192x128_to_80x60_catmull.bin"
+    },
+    {
+      "name": "gray_f32_192x128_to_80x60_lanczos3",
+      "pixel_type": "F32",
+      "src": [192, 128],
+      "dst": [80, 60],
+      "filter": "Lanczos3",
+      "input": "inputs/gray_f32_192x128.bin",
+      "golden": "golden/gray_f32_192x128_to_80x60_lanczos3.bin"
+    },
+    {
+      "name": "edge_zero_max_imp_32x32_to_19x17_lanczos3",
+      "pixel_type": "U8x4",
+      "src": [32, 32],
+      "dst": [19, 17],
+      "filter": "Lanczos3",
+      "input": "inputs/edge_imp_32x32.bin",
+      "goldens": [
+        "golden/edge_zero_19x17.bin",
+        "golden/edge_max_19x17.bin",
+        "golden/edge_imp_19x17_lanczos3.bin"
+      ]
+    }
+  ]
+}

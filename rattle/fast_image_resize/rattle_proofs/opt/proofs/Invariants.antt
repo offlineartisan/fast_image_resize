@@ -1,0 +1,132 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌-◌, ◌≤◌
+from Rattle.fast_image_resize_opt.crate.given use
+    horiz_conv_f32x1_opt-given, horiz_conv_u16x1_opt-given, horiz_conv_u8x1_opt-given,
+    horiz_conv_u8x4_opt-given, vert_conv_f32_opt-given, vert_conv_u16_opt-given,
+    vert_conv_u8_opt-given
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub vert_conv_u8_opt {𝓁} : vert_conv_u8_opt-given {𝓁, _}
+vert_conv_u8_opt = record {
+  dy_loop = λ now. (now.dy ≤ now.dst_height) × (length now.dst.old ≡ length now.args.dst.old);
+  dy_loop-measure = λ now. now.dst_height - now.dy;
+  x8_loop = λ now. (now.x ≤ now.dst_row_bytes) × (length now.dst.old ≡ length now.args.dst.old);
+  x8_loop-measure = λ now. now.dst_row_bytes - now.x;
+  k8_loop = λ now. now.i ≤ now.sz;
+  k8_loop-measure = λ now. now.sz - now.i;
+  x1_loop = λ now. (now.x ≤ now.dst_row_bytes) × (length now.dst.old ≡ length now.args.dst.old);
+  x1_loop-measure = λ now. now.dst_row_bytes - now.x;
+  k1_loop = λ now. now.i ≤ now.sz;
+  k1_loop-measure = λ now. now.sz - now.i;
+}
+
+abbrev pub horiz_conv_u8x4_opt {𝓁} : horiz_conv_u8x4_opt-given {𝓁, _}
+horiz_conv_u8x4_opt = record {
+  y4_loop = λ now. (now.y ≤ now.height) × (length now.dst.old ≡ length now.args.dst.old);
+  y4_loop-measure = λ now. now.height - now.y;
+  dx4_loop = λ now. (now.dx ≤ now.dst_width) × (length now.dst.old ≡ length now.args.dst.old);
+  dx4_loop-measure = λ now. now.dst_width - now.dx;
+  k42_loop = λ now. now.i ≤ now.sz;
+  k42_loop-measure = λ now. now.sz - now.i;
+  y1_loop = λ now. (now.y ≤ now.height) × (length now.dst.old ≡ length now.args.dst.old);
+  y1_loop-measure = λ now. now.height - now.y;
+  dx1_loop = λ now. (now.dx ≤ now.dst_width) × (length now.dst.old ≡ length now.args.dst.old);
+  dx1_loop-measure = λ now. now.dst_width - now.dx;
+  k12_loop = λ now. now.i ≤ now.sz;
+  k12_loop-measure = λ now. now.sz - now.i;
+}
+
+abbrev pub horiz_conv_u8x1_opt {𝓁} : horiz_conv_u8x1_opt-given {𝓁, _}
+horiz_conv_u8x1_opt = record {
+  y4_loop = λ now. (now.y ≤ now.height) × (length now.dst.old ≡ length now.args.dst.old);
+  y4_loop-measure = λ now. now.height - now.y;
+  dx4_loop = λ now. (now.dx ≤ now.dst_width) × (length now.dst.old ≡ length now.args.dst.old);
+  dx4_loop-measure = λ now. now.dst_width - now.dx;
+  k48_loop = λ now. now.i ≤ now.sz;
+  k48_loop-measure = λ now. now.sz - now.i;
+  k41_loop = λ now. now.i ≤ now.sz;
+  k41_loop-measure = λ now. now.sz - now.i;
+  y1_loop = λ now. (now.y ≤ now.height) × (length now.dst.old ≡ length now.args.dst.old);
+  y1_loop-measure = λ now. now.height - now.y;
+  dx1_loop = λ now. (now.dx ≤ now.dst_width) × (length now.dst.old ≡ length now.args.dst.old);
+  dx1_loop-measure = λ now. now.dst_width - now.dx;
+  k18_loop = λ now. now.i ≤ now.sz;
+  k18_loop-measure = λ now. now.sz - now.i;
+  k11_loop = λ now. now.i ≤ now.sz;
+  k11_loop-measure = λ now. now.sz - now.i;
+}
+
+abbrev pub horiz_conv_u16x1_opt {𝓁} : horiz_conv_u16x1_opt-given {𝓁, _}
+horiz_conv_u16x1_opt = record {
+  y4_loop = λ now. (now.y ≤ now.height) × (length now.dst.old ≡ length now.args.dst.old);
+  y4_loop-measure = λ now. now.height - now.y;
+  dx4_loop = λ now. (now.dx ≤ now.dst_width) × (length now.dst.old ≡ length now.args.dst.old);
+  dx4_loop-measure = λ now. now.dst_width - now.dx;
+  k44_loop = λ now. now.i ≤ now.sz;
+  k44_loop-measure = λ now. now.sz - now.i;
+  k41_loop = λ now. now.i ≤ now.sz;
+  k41_loop-measure = λ now. now.sz - now.i;
+  y1_loop = λ now. (now.y ≤ now.height) × (length now.dst.old ≡ length now.args.dst.old);
+  y1_loop-measure = λ now. now.height - now.y;
+  dx1_loop = λ now. (now.dx ≤ now.dst_width) × (length now.dst.old ≡ length now.args.dst.old);
+  dx1_loop-measure = λ now. now.dst_width - now.dx;
+  k14_loop = λ now. now.i ≤ now.sz;
+  k14_loop-measure = λ now. now.sz - now.i;
+  k11_loop = λ now. now.i ≤ now.sz;
+  k11_loop-measure = λ now. now.sz - now.i;
+}
+
+abbrev pub vert_conv_u16_opt {𝓁} : vert_conv_u16_opt-given {𝓁, _}
+vert_conv_u16_opt = record {
+  dy_loop = λ now. (now.dy ≤ now.dst_height) × (length now.dst.old ≡ length now.args.dst.old);
+  dy_loop-measure = λ now. now.dst_height - now.dy;
+  x16_loop = λ now. (now.x ≤ now.dst_width) × (length now.dst.old ≡ length now.args.dst.old);
+  x16_loop-measure = λ now. now.dst_width - now.x;
+  k16_loop = λ now. now.i ≤ now.sz;
+  k16_loop-measure = λ now. now.sz - now.i;
+  x4_loop = λ now. (now.x ≤ now.dst_width) × (length now.dst.old ≡ length now.args.dst.old);
+  x4_loop-measure = λ now. now.dst_width - now.x;
+  k4_loop = λ now. now.i ≤ now.sz;
+  k4_loop-measure = λ now. now.sz - now.i;
+  x1_loop = λ now. (now.x ≤ now.dst_width) × (length now.dst.old ≡ length now.args.dst.old);
+  x1_loop-measure = λ now. now.dst_width - now.x;
+  k1_loop = λ now. now.i ≤ now.sz;
+  k1_loop-measure = λ now. now.sz - now.i;
+}
+
+abbrev pub horiz_conv_f32x1_opt {𝓁} : horiz_conv_f32x1_opt-given {𝓁, _}
+horiz_conv_f32x1_opt = record {
+  y4_loop = λ now. (now.y ≤ now.height) × (length now.dst.old ≡ length now.args.dst.old);
+  y4_loop-measure = λ now. now.height - now.y;
+  dx4_loop = λ now. (now.dx ≤ now.dst_width) × (length now.dst.old ≡ length now.args.dst.old);
+  dx4_loop-measure = λ now. now.dst_width - now.dx;
+  k4_loop = λ now. now.i ≤ now.sz;
+  k4_loop-measure = λ now. now.sz - now.i;
+  y1_loop = λ now. (now.y ≤ now.height) × (length now.dst.old ≡ length now.args.dst.old);
+  y1_loop-measure = λ now. now.height - now.y;
+  dx1_loop = λ now. (now.dx ≤ now.dst_width) × (length now.dst.old ≡ length now.args.dst.old);
+  dx1_loop-measure = λ now. now.dst_width - now.dx;
+  k1_loop = λ now. now.i ≤ now.sz;
+  k1_loop-measure = λ now. now.sz - now.i;
+}
+
+abbrev pub vert_conv_f32_opt {𝓁} : vert_conv_f32_opt-given {𝓁, _}
+vert_conv_f32_opt = record {
+  dy_loop = λ now. (now.dy ≤ now.dst_height) × (length now.dst.old ≡ length now.args.dst.old);
+  dy_loop-measure = λ now. now.dst_height - now.dy;
+  x16_loop = λ now. (now.x ≤ now.dst_width) × (length now.dst.old ≡ length now.args.dst.old);
+  x16_loop-measure = λ now. now.dst_width - now.x;
+  k16_loop = λ now. now.i ≤ now.sz;
+  k16_loop-measure = λ now. now.sz - now.i;
+  x4_loop = λ now. (now.x ≤ now.dst_width) × (length now.dst.old ≡ length now.args.dst.old);
+  x4_loop-measure = λ now. now.dst_width - now.x;
+  k4_loop = λ now. now.i ≤ now.sz;
+  k4_loop-measure = λ now. now.sz - now.i;
+  x1_loop = λ now. (now.x ≤ now.dst_width) × (length now.dst.old ≡ length now.args.dst.old);
+  x1_loop-measure = λ now. now.dst_width - now.x;
+  k1_loop = λ now. now.i ≤ now.sz;
+  k1_loop-measure = λ now. now.sz - now.i;
+}

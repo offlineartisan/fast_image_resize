@@ -1,0 +1,32 @@
+load("@rattle//bazel:rules.bzl", "rattle_exports", "rattle_join", "rattle_library")
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+
+rattle_library(
+    name = "fast_image_resize_bridge",
+    deps = [
+        "//fast_image_resize/base:fast_image_resize_base",
+        "//fast_image_resize/opt:fast_image_resize_opt",
+        "@rattle//library/std",
+    ],
+)
+
+rattle_exports(
+    name = "exports",
+    crate = ":fast_image_resize_bridge",
+)
+
+cc_binary(
+    name = "image",
+    linkshared = True,
+    linkopts = ["-fuse-ld=bfd"],
+    tags = ["manual"],
+    deps = [":exports"],
+)
+
+rattle_join(
+    name = "libfast_image_resize_rattle.so",
+    crate = ":fast_image_resize_bridge",
+    image = ":image",
+    o3 = True,
+    whole_program = True,
+)

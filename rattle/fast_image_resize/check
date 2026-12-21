@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$ROOT"
+
+echo "=== 1. Oracle SHA-256 integrity check ==="
+(cd dsp_flow/fast_image_resize/oracle && sha256sum -c sha256sums.txt)
+
+echo "=== 2. Zero-escape check (prototypes/fast_image_resize/ and prototypes/dsp_core/) ==="
+if grep -rnE '(^|[^[:alnum:]_])(axiom|postulate|sorry|admit|unproved)([^[:alnum:]_]|$)|proved[[:space:]]*=[[:space:]]*False' prototypes/fast_image_resize/ prototypes/dsp_core/; then
+  echo "FAIL: forbidden proof escape found" >&2
+  exit 1
+fi
+
+echo "=== 3. Duplicate spec/lemma check against dsp_core ==="
+if python3 docs/dsp/tools/dup_scan.py --min 2 | grep -q "fast_image_resize"; then
+  echo "FAIL: duplicated spec/lemma found in prototypes/fast_image_resize/" >&2
+  exit 1
+fi
+
+echo "=== 4. Bazel proofs, unit tests (--nocache_test_results), and shared library ==="
+(cd prototypes && bazel test //fast_image_resize/... //dsp_core/... --nocache_test_results && bazel build //fast_image_resize:fast_image_resize_bridge //fast_image_resize:libfast_image_resize_rattle.so)
+
+echo "=== 5. Assembly audit (0 ud2, 0 fma, real AVX2 %ymm in all 7 hot opt kernels) ==="
+SO="prototypes/bazel-bin/fast_image_resize/libfast_image_resize_rattle.so"
+for sym in \
+  'fast_image_resize_opt::vert_conv_u8_opt' \
+  'fast_image_resize_opt::horiz_conv_u8x4_opt' \
+  'fast_image_resize_opt::horiz_conv_u8x1_opt' \
+  'fast_image_resize_opt::horiz_conv_u16x1_opt' \
+  'fast_image_resize_opt::vert_conv_u16_opt' \
+  'fast_image_resize_opt::horiz_conv_f32x1_opt' \
+  'fast_image_resize_opt::vert_conv_f32_opt'; do
+  n_ud2=$(objdump -d -j .rattle.text --disassemble="$sym" "$SO" | grep -c '\bud2\b' || true)
+  n_ymm=$(objdump -d -j .rattle.text --disassemble="$sym" "$SO" | grep -c '%ymm' || true)
+  n_fma=$(objdump -d -j .rattle.text --disassemble="$sym" "$SO" | grep -c 'vfmadd' || true)
+  printf "  %-46s ymm=%3d ud2=%d fma=%d\n" "$sym" "$n_ymm" "$n_ud2" "$n_fma"
+  if [ "$n_ud2" -ne 0 ]; then
+    echo "FAIL: unexpected ud2 in $sym" >&2
+    exit 1
+  fi
+  if [ "$n_ymm" -eq 0 ]; then
+    echo "FAIL: no AVX2 %ymm instructions in $sym" >&2
+    exit 1
+  fi
+  if [ "$n_fma" -ne 0 ]; then
+    echo "FAIL: unexpected FMA instruction in $sym" >&2
+    exit 1
+  fi
+done
+
+echo "=== 6. Default zero-Rattle pure-Rust formatting, zero-unsafe, and tests ==="
+if grep -n '\bunsafe\b' dsp_flow/fast_image_resize/gedk_app/src/dsp.rs; then
+  echo "FAIL: unsafe found in pure-Rust src/dsp.rs" >&2
+  exit 1
+fi
+(cd dsp_flow/fast_image_resize/gedk_app && cargo fmt --check && cargo test --offline --release)
+
+echo "=== 7. Rattle-enabled parity across all FAST_IMAGE_RESIZE_RATTLE selectors ==="
+for mode in rust base opt all; do
+  echo "--- FAST_IMAGE_RESIZE_RATTLE=$mode ---"
+  (cd dsp_flow/fast_image_resize/gedk_app && FAST_IMAGE_RESIZE_RATTLE="$mode" cargo test --offline --release --features rattle)
+done
+
+echo "=== 8. Snapshot and 3-way benchmark artifacts check ==="
+test -f dsp_flow/fast_image_resize/gedk_app/orig_snapshot/dsp.rs
+test -f dsp_flow/fast_image_resize/bench/timings.csv
+test -f dsp_flow/fast_image_resize/bench/run.json
+
+echo "=== ALL FAST_IMAGE_RESIZE CHECKS PASSED ==="

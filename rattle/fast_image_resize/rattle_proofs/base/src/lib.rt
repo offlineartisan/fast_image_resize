@@ -1,0 +1,541 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! Baseline proved `#![total]` polyphase image resize kernels for `Cykooz/fast_image_resize` v6.2.0.
+//!
+//! Contracts:
+//! - U8 / U8x4 (`vert_conv_u8_base`, `horiz_conv_u8x4_base`, `horiz_conv_u8x1_base`): Regime A (0 LSB exact)
+//! - U16 (`horiz_conv_u16x1_base`, `vert_conv_u16_base`): Regime A (0 LSB exact)
+//! - F32 (`horiz_conv_f32x1_base`, `vert_conv_f32_base`): Regime B (0 ULP exact binary64 non-FMA)
+
+use core::num::casts::FloatCast;
+use dsp_core::{add64, mul64};
+
+ghost { from RattleIeee.Float use canonicalize };
+
+// ============================================================================
+// Proved Indexing & Scalar Arithmetic Primitives
+// ============================================================================
+
+#[inline(always)]
+pub fn row_offset(row: usize, limit: usize, stride: usize, cap: usize) -> usize
+    requires { (row < limit) × (limit * stride ≤ cap) }
+    ensures { (result ≡ row * stride) × (result + stride ≤ cap) }
+{
+    row * stride
+}
+
+#[inline(always)]
+pub fn plan_entry(
+    starts: &[u32],
+    offsets: &[u32],
+    sizes: &[u32],
+    idx: usize,
+    n: usize,
+    src_limit: usize,
+    weights_len: usize,
+) -> (usize, usize, usize)
+    requires {
+        (idx < n)
+        × (n ≤ length starts.now)
+        × (n ≤ length offsets.now)
+        × (n ≤ length sizes.now)
+        × specs.ValidPlan1D starts.now offsets.now sizes.now weights_len src_limit n
+    }
+    ensures {
+        (result.0 + result.2 ≤ src_limit)
+        × (result.1 + result.2 ≤ weights_len)
+    }
+{
+    (starts[idx] as usize, offsets[idx] as usize, sizes[idx] as usize)
+}
+
+#[inline(always)]
+pub fn f32_to_f64(x: f32) -> f64 {
+    FloatCast::cast(x)
+}
+
+#[inline(always)]
+pub fn f64_to_f32(x: f64) -> f32 {
+    FloatCast::cast(x)
+}
+
+#[inline(always)]
+pub fn mac_i32_scalar(acc: i32, s: u8, k: i16) -> i32
+    ensures { result ≡ specs.mac_i32_spec acc s k }
+{
+    let prod = (s as i32).wrapping_mul(k as i32);
+    acc.wrapping_add(prod)
+}
+
+#[inline(always)]
+pub fn clip_u8_scalar(v: i32, precision: u8) -> u8
+    requires { (1 ≤ precision) × (precision ≤ 30) }
+    ensures { result ≡ specs.clip_u8_spec v precision }
+{
+    let shifted = v >> (precision as u32);
+    if shifted <= 0 {
+        0u8
+    } else if shifted >= 255 {
+        255u8
+    } else {
+        shifted as u8
+    }
+}
+
+#[inline(always)]
+pub fn mac_i64_scalar(acc: i64, s: u16, k: i32) -> i64
+    ensures { result ≡ specs.mac_i64_spec acc s k }
+{
+    let prod = (s as i64).wrapping_mul(k as i64);
+    acc.wrapping_add(prod)
+}
+
+#[inline(always)]
+pub fn clip_u16_scalar(v: i64, precision: u8) -> u16
+    requires { (1 ≤ precision) × (precision ≤ 62) }
+    ensures { result ≡ specs.clip_u16_spec v precision }
+{
+    let shifted = v >> (precision as u32);
+    if shifted <= 0 {
+        0u16
+    } else if shifted >= 65535 {
+        65535u16
+    } else {
+        shifted as u16
+    }
+}
+
+#[inline(always)]
+pub fn mac_f64_scalar(acc: f64, s: f64, k: f64) -> f64
+    ensures { canonicalize result ≡ specs.mac_f64_spec acc s k }
+{
+    add64(acc, mul64(s, k))
+}
+
+// ============================================================================
+// 1. Vertical Convolution: U8 / U8x4 (Normalizer16, Regime A 0 LSB)
+// ============================================================================
+
+#[inline(never)]
+pub fn vert_conv_u8_base(
+    src: &[u8],
+    src_row_bytes: usize,
+    src_height: usize,
+    x_byte_offset: usize,
+    dst: &mut [u8],
+    dst_row_bytes: usize,
+    dst_height: usize,
+    starts: &[u32],
+    offsets: &[u32],
+    sizes: &[u32],
+    weights: &[i16],
+    precision: u8,
+)
+    requires {
+        (1 ≤ precision)
+        × (precision ≤ 30)
+        × (x_byte_offset + dst_row_bytes ≤ src_row_bytes)
+        × (src_height * src_row_bytes ≤ length src.now)
+        × (dst_height * dst_row_bytes ≤ length dst.old)
+        × (dst_height ≤ length starts.now)
+        × (dst_height ≤ length offsets.now)
+        × (dst_height ≤ length sizes.now)
+        × specs.ValidPlan1D starts.now offsets.now sizes.now (length weights.now) src_height dst_height
+    }
+    ensures { length dst.new ≡ length dst.old }
+{
+    let initial = 1i32 << ((precision - 1) as u32);
+    let mut dy: usize = 0;
+    'dy_loop: while dy < dst_height {
+        let (first_y, off, sz) =
+            plan_entry(starts, offsets, sizes, dy, dst_height, src_height, weights.len());
+        let dst_row_base = row_offset(dy, dst_height, dst_row_bytes, dst.len());
+        let mut x: usize = 0;
+        'x_loop: while x < dst_row_bytes {
+            let mut acc = initial;
+            let mut i: usize = 0;
+            'k_loop: while i < sz {
+                let sy = first_y + i;
+                let src_row_base = row_offset(sy, src_height, src_row_bytes, src.len());
+                let s = src[src_row_base + x_byte_offset + x];
+                let k = weights[off + i];
+                acc = mac_i32_scalar(acc, s, k);
+                i += 1;
+            }
+            dst[dst_row_base + x] = clip_u8_scalar(acc, precision);
+            x += 1;
+        }
+        dy += 1;
+    }
+}
+
+// ============================================================================
+// 2. Horizontal Convolution: U8x4 (4 interleaved channels, Regime A 0 LSB)
+// ============================================================================
+
+#[inline(never)]
+pub fn horiz_conv_u8x4_base(
+    src: &[u8],
+    src_width: usize,
+    src_y_offset: usize,
+    dst: &mut [u8],
+    dst_width: usize,
+    height: usize,
+    starts: &[u32],
+    offsets: &[u32],
+    sizes: &[u32],
+    weights: &[i16],
+    precision: u8,
+)
+    requires {
+        (1 ≤ precision)
+        × (precision ≤ 30)
+        × (src_width ≤ 268435456)
+        × (dst_width ≤ 268435456)
+        × (src_y_offset + height ≤ 1073741824)
+        × ((src_y_offset + height) * (src_width * 4) ≤ length src.now)
+        × (height * (dst_width * 4) ≤ length dst.old)
+        × (dst_width ≤ length starts.now)
+        × (dst_width ≤ length offsets.now)
+        × (dst_width ≤ length sizes.now)
+        × specs.ValidPlan1D starts.now offsets.now sizes.now (length weights.now) src_width dst_width
+    }
+    ensures { length dst.new ≡ length dst.old }
+{
+    let initial = 1i32 << ((precision - 1) as u32);
+    let src_stride = src_width * 4;
+    let dst_stride = dst_width * 4;
+    let src_limit = src_y_offset + height;
+    let mut y: usize = 0;
+    'y_loop: while y < height {
+        let src_row_base = row_offset(src_y_offset + y, src_limit, src_stride, src.len());
+        let dst_row_base = row_offset(y, height, dst_stride, dst.len());
+        let mut dx: usize = 0;
+        'dx_loop: while dx < dst_width {
+            let (first_x, off, sz) =
+                plan_entry(starts, offsets, sizes, dx, dst_width, src_width, weights.len());
+            let mut s0 = initial;
+            let mut s1 = initial;
+            let mut s2 = initial;
+            let mut s3 = initial;
+            let mut i: usize = 0;
+            'k_loop: while i < sz {
+                let k = weights[off + i];
+                let p = src_row_base + (first_x + i) * 4;
+                s0 = mac_i32_scalar(s0, src[p], k);
+                s1 = mac_i32_scalar(s1, src[p + 1], k);
+                s2 = mac_i32_scalar(s2, src[p + 2], k);
+                s3 = mac_i32_scalar(s3, src[p + 3], k);
+                i += 1;
+            }
+            let dp = dst_row_base + dx * 4;
+            dst[dp] = clip_u8_scalar(s0, precision);
+            dst[dp + 1] = clip_u8_scalar(s1, precision);
+            dst[dp + 2] = clip_u8_scalar(s2, precision);
+            dst[dp + 3] = clip_u8_scalar(s3, precision);
+            dx += 1;
+        }
+        y += 1;
+    }
+}
+
+// ============================================================================
+// 3. Horizontal Convolution: U8x1 (1 channel, Regime A 0 LSB)
+// ============================================================================
+
+#[inline(never)]
+pub fn horiz_conv_u8x1_base(
+    src: &[u8],
+    src_width: usize,
+    src_y_offset: usize,
+    dst: &mut [u8],
+    dst_width: usize,
+    height: usize,
+    starts: &[u32],
+    offsets: &[u32],
+    sizes: &[u32],
+    weights: &[i16],
+    precision: u8,
+)
+    requires {
+        (1 ≤ precision)
+        × (precision ≤ 30)
+        × (src_y_offset + height ≤ 1073741824)
+        × ((src_y_offset + height) * src_width ≤ length src.now)
+        × (height * dst_width ≤ length dst.old)
+        × (dst_width ≤ length starts.now)
+        × (dst_width ≤ length offsets.now)
+        × (dst_width ≤ length sizes.now)
+        × specs.ValidPlan1D starts.now offsets.now sizes.now (length weights.now) src_width dst_width
+    }
+    ensures { length dst.new ≡ length dst.old }
+{
+    let initial = 1i32 << ((precision - 1) as u32);
+    let src_limit = src_y_offset + height;
+    let mut y: usize = 0;
+    'y_loop: while y < height {
+        let src_row_base = row_offset(src_y_offset + y, src_limit, src_width, src.len());
+        let dst_row_base = row_offset(y, height, dst_width, dst.len());
+        let mut dx: usize = 0;
+        'dx_loop: while dx < dst_width {
+            let (first_x, off, sz) =
+                plan_entry(starts, offsets, sizes, dx, dst_width, src_width, weights.len());
+            let mut acc = initial;
+            let mut i: usize = 0;
+            'k_loop: while i < sz {
+                let s = src[src_row_base + first_x + i];
+                let k = weights[off + i];
+                acc = mac_i32_scalar(acc, s, k);
+                i += 1;
+            }
+            dst[dst_row_base + dx] = clip_u8_scalar(acc, precision);
+            dx += 1;
+        }
+        y += 1;
+    }
+}
+
+// ============================================================================
+// 4. Horizontal Convolution: U16x1 (Normalizer32, Regime A 0 LSB)
+// ============================================================================
+
+#[inline(never)]
+pub fn horiz_conv_u16x1_base(
+    src: &[u16],
+    src_width: usize,
+    src_y_offset: usize,
+    dst: &mut [u16],
+    dst_width: usize,
+    height: usize,
+    starts: &[u32],
+    offsets: &[u32],
+    sizes: &[u32],
+    weights: &[i32],
+    precision: u8,
+)
+    requires {
+        (1 ≤ precision)
+        × (precision ≤ 62)
+        × (src_y_offset + height ≤ 1073741824)
+        × ((src_y_offset + height) * src_width ≤ length src.now)
+        × (height * dst_width ≤ length dst.old)
+        × (dst_width ≤ length starts.now)
+        × (dst_width ≤ length offsets.now)
+        × (dst_width ≤ length sizes.now)
+        × specs.ValidPlan1D starts.now offsets.now sizes.now (length weights.now) src_width dst_width
+    }
+    ensures { length dst.new ≡ length dst.old }
+{
+    let initial = 1i64 << ((precision - 1) as u32);
+    let src_limit = src_y_offset + height;
+    let mut y: usize = 0;
+    'y_loop: while y < height {
+        let src_row_base = row_offset(src_y_offset + y, src_limit, src_width, src.len());
+        let dst_row_base = row_offset(y, height, dst_width, dst.len());
+        let mut dx: usize = 0;
+        'dx_loop: while dx < dst_width {
+            let (first_x, off, sz) =
+                plan_entry(starts, offsets, sizes, dx, dst_width, src_width, weights.len());
+            let mut acc = initial;
+            let mut i: usize = 0;
+            'k_loop: while i < sz {
+                let s = src[src_row_base + first_x + i];
+                let k = weights[off + i];
+                acc = mac_i64_scalar(acc, s, k);
+                i += 1;
+            }
+            dst[dst_row_base + dx] = clip_u16_scalar(acc, precision);
+            dx += 1;
+        }
+        y += 1;
+    }
+}
+
+// ============================================================================
+// 5. Vertical Convolution: U16 (Normalizer32, Regime A 0 LSB)
+// ============================================================================
+
+#[inline(never)]
+pub fn vert_conv_u16_base(
+    src: &[u16],
+    src_width: usize,
+    src_height: usize,
+    x_offset: usize,
+    dst: &mut [u16],
+    dst_width: usize,
+    dst_height: usize,
+    starts: &[u32],
+    offsets: &[u32],
+    sizes: &[u32],
+    weights: &[i32],
+    precision: u8,
+)
+    requires {
+        (1 ≤ precision)
+        × (precision ≤ 62)
+        × (x_offset + dst_width ≤ src_width)
+        × (src_height * src_width ≤ length src.now)
+        × (dst_height * dst_width ≤ length dst.old)
+        × (dst_height ≤ length starts.now)
+        × (dst_height ≤ length offsets.now)
+        × (dst_height ≤ length sizes.now)
+        × specs.ValidPlan1D starts.now offsets.now sizes.now (length weights.now) src_height dst_height
+    }
+    ensures { length dst.new ≡ length dst.old }
+{
+    let initial = 1i64 << ((precision - 1) as u32);
+    let mut dy: usize = 0;
+    'dy_loop: while dy < dst_height {
+        let (first_y, off, sz) =
+            plan_entry(starts, offsets, sizes, dy, dst_height, src_height, weights.len());
+        let dst_row_base = row_offset(dy, dst_height, dst_width, dst.len());
+        let mut x: usize = 0;
+        'x_loop: while x < dst_width {
+            let mut acc = initial;
+            let mut i: usize = 0;
+            'k_loop: while i < sz {
+                let sy = first_y + i;
+                let src_row_base = row_offset(sy, src_height, src_width, src.len());
+                let s = src[src_row_base + x_offset + x];
+                let k = weights[off + i];
+                acc = mac_i64_scalar(acc, s, k);
+                i += 1;
+            }
+            dst[dst_row_base + x] = clip_u16_scalar(acc, precision);
+            x += 1;
+        }
+        dy += 1;
+    }
+}
+
+// ============================================================================
+// 6. Horizontal Convolution: F32x1 (f64 non-FMA, Regime B 0 ULP)
+// ============================================================================
+
+#[inline(never)]
+pub fn horiz_conv_f32x1_base(
+    src: &[f32],
+    src_width: usize,
+    src_y_offset: usize,
+    dst: &mut [f32],
+    dst_width: usize,
+    height: usize,
+    starts: &[u32],
+    offsets: &[u32],
+    sizes: &[u32],
+    weights: &[f64],
+)
+    requires {
+        (src_y_offset + height ≤ 1073741824)
+        × ((src_y_offset + height) * src_width ≤ length src.now)
+        × (height * dst_width ≤ length dst.old)
+        × (dst_width ≤ length starts.now)
+        × (dst_width ≤ length offsets.now)
+        × (dst_width ≤ length sizes.now)
+        × specs.ValidPlan1D starts.now offsets.now sizes.now (length weights.now) src_width dst_width
+    }
+    ensures { length dst.new ≡ length dst.old }
+{
+    let src_limit = src_y_offset + height;
+    let mut y: usize = 0;
+    'y_loop: while y < height {
+        let src_row_base = row_offset(src_y_offset + y, src_limit, src_width, src.len());
+        let dst_row_base = row_offset(y, height, dst_width, dst.len());
+        let mut dx: usize = 0;
+        'dx_loop: while dx < dst_width {
+            let (first_x, off, sz) =
+                plan_entry(starts, offsets, sizes, dx, dst_width, src_width, weights.len());
+            let mut ss = 0.0f64;
+            let mut i: usize = 0;
+            'k_loop: while i < sz {
+                let s = f32_to_f64(src[src_row_base + first_x + i]);
+                let k = weights[off + i];
+                ss = mac_f64_scalar(ss, s, k);
+                i += 1;
+            }
+            dst[dst_row_base + dx] = f64_to_f32(ss);
+            dx += 1;
+        }
+        y += 1;
+    }
+}
+
+// ============================================================================
+// 7. Vertical Convolution: F32 (f64 non-FMA, Regime B 0 ULP)
+// ============================================================================
+
+#[inline(never)]
+pub fn vert_conv_f32_base(
+    src: &[f32],
+    src_width: usize,
+    src_height: usize,
+    x_offset: usize,
+    dst: &mut [f32],
+    dst_width: usize,
+    dst_height: usize,
+    starts: &[u32],
+    offsets: &[u32],
+    sizes: &[u32],
+    weights: &[f64],
+)
+    requires {
+        (x_offset + dst_width ≤ src_width)
+        × (src_height * src_width ≤ length src.now)
+        × (dst_height * dst_width ≤ length dst.old)
+        × (dst_height ≤ length starts.now)
+        × (dst_height ≤ length offsets.now)
+        × (dst_height ≤ length sizes.now)
+        × specs.ValidPlan1D starts.now offsets.now sizes.now (length weights.now) src_height dst_height
+    }
+    ensures { length dst.new ≡ length dst.old }
+{
+    let mut dy: usize = 0;
+    'dy_loop: while dy < dst_height {
+        let (first_y, off, sz) =
+            plan_entry(starts, offsets, sizes, dy, dst_height, src_height, weights.len());
+        let dst_row_base = row_offset(dy, dst_height, dst_width, dst.len());
+        let mut x: usize = 0;
+        'x_loop: while x < dst_width {
+            let mut ss = 0.0f64;
+            let mut i: usize = 0;
+            'k_loop: while i < sz {
+                let sy = first_y + i;
+                let src_row_base = row_offset(sy, src_height, src_width, src.len());
+                let s = f32_to_f64(src[src_row_base + x_offset + x]);
+                let k = weights[off + i];
+                ss = mac_f64_scalar(ss, s, k);
+                i += 1;
+            }
+            dst[dst_row_base + x] = f64_to_f32(ss);
+            x += 1;
+        }
+        dy += 1;
+    }
+}
+
+#[test]
+fn test_base_kernels_smoke()
+    panics_only_if { ⊤ }
+{
+    assert_eq!(clip_u8_scalar(-100, 4), 0);
+    assert_eq!(clip_u8_scalar(255 << 4, 4), 255);
+    assert_eq!(clip_u8_scalar(1000 << 4, 4), 255);
+    assert_eq!(clip_u8_scalar((42 << 4) + 8, 4), 42);
+    assert_eq!(clip_u16_scalar(-10, 8), 0);
+    assert_eq!(clip_u16_scalar(70000 << 8, 8), 65535);
+    assert_eq!(clip_u16_scalar(1234 << 8, 8), 1234);
+    assert_eq!(mac_f64_scalar(1.0, 2.0, 3.0), 7.0);
+
+    let src_u8: [u8; 8] = [10, 20, 30, 40, 50, 60, 70, 80];
+    let mut dst_u8: [u8; 4] = [0; 4];
+    let starts: [u32; 1] = [0];
+    let offsets: [u32; 1] = [0];
+    let sizes: [u32; 1] = [2];
+    let weights: [i16; 2] = [8, 8];
+    vert_conv_u8_base(&src_u8, 4, 2, 0, &mut dst_u8, 4, 1, &starts, &offsets, &sizes, &weights, 4);
+    assert_eq!(dst_u8[0], 30);
+    assert_eq!(dst_u8[1], 40);
+    assert_eq!(dst_u8[2], 50);
+    assert_eq!(dst_u8[3], 60);
+}

@@ -1,0 +1,17 @@
+-- Formal lane-exact SIMD specifications for `fast_image_resize_opt`.
+-- Re-exports shared lane projections from `dsp_core` and scalar specs from `fast_image_resize_base`.
+
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Numbers.Simd use i32 as lane_i32_ops
+pub from Rattle.dsp_core.specs use clane_f64, lane_f64, lane_z
+pub from Rattle.fast_image_resize_base.specs use
+    ValidPlan1D, clip_u16_spec, clip_u8_spec, mac_f64_spec, mac_i32_spec, mac_i64_spec
+from RattleIntegers.Integer use ℤ
+from native.List use get_or
+from std.List use List
+
+abbrev pub lane_u : List ℕ → ℕ → ℕ
+lane_u xs l = get_or xs l 0
+
+abbrev pub i32_lane_add : ℤ → ℤ → ℤ
+i32_lane_add a b = lane_i32_ops.add a b

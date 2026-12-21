@@ -1,0 +1,601 @@
+#![targets("x86_64-linux")]
+#![total]
+
+//! C ABI bridge for proved `fast_image_resize` baseline (`fast_image_resize_base`)
+//! and AVX2 SIMD optimized (`fast_image_resize_opt`) kernels.
+
+// ============================================================================
+// Baseline proved kernels (`fast_image_resize_base`)
+// ============================================================================
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fir_rattle_vert_conv_u8_base(
+    src: &[u8],
+    src_row_bytes: usize,
+    src_height: usize,
+    x_byte_offset: usize,
+    dst: &mut [u8],
+    dst_row_bytes: usize,
+    dst_height: usize,
+    starts: &[u32],
+    offsets: &[u32],
+    sizes: &[u32],
+    weights: &[i16],
+    precision: u8,
+)
+    requires {
+        (1 ≤ precision)
+        × (precision ≤ 30)
+        × (x_byte_offset + dst_row_bytes ≤ src_row_bytes)
+        × (src_height * src_row_bytes ≤ length src.now)
+        × (dst_height * dst_row_bytes ≤ length dst.old)
+        × (dst_height ≤ length starts.now)
+        × (dst_height ≤ length offsets.now)
+        × (dst_height ≤ length sizes.now)
+        × specs.ValidPlan1D starts.now offsets.now sizes.now (length weights.now) src_height dst_height
+    }
+    ensures { length dst.new ≡ length dst.old }
+{
+    fast_image_resize_base::vert_conv_u8_base(
+        src,
+        src_row_bytes,
+        src_height,
+        x_byte_offset,
+        dst,
+        dst_row_bytes,
+        dst_height,
+        starts,
+        offsets,
+        sizes,
+        weights,
+        precision,
+    );
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fir_rattle_horiz_conv_u8x4_base(
+    src: &[u8],
+    src_width: usize,
+    src_y_offset: usize,
+    dst: &mut [u8],
+    dst_width: usize,
+    height: usize,
+    starts: &[u32],
+    offsets: &[u32],
+    sizes: &[u32],
+    weights: &[i16],
+    precision: u8,
+)
+    requires {
+        (1 ≤ precision)
+        × (precision ≤ 30)
+        × (src_width ≤ 268435456)
+        × (dst_width ≤ 268435456)
+        × (src_y_offset + height ≤ 1073741824)
+        × ((src_y_offset + height) * (src_width * 4) ≤ length src.now)
+        × (height * (dst_width * 4) ≤ length dst.old)
+        × (dst_width ≤ length starts.now)
+        × (dst_width ≤ length offsets.now)
+        × (dst_width ≤ length sizes.now)
+        × specs.ValidPlan1D starts.now offsets.now sizes.now (length weights.now) src_width dst_width
+    }
+    ensures { length dst.new ≡ length dst.old }
+{
+    fast_image_resize_base::horiz_conv_u8x4_base(
+        src,
+        src_width,
+        src_y_offset,
+        dst,
+        dst_width,
+        height,
+        starts,
+        offsets,
+        sizes,
+        weights,
+        precision,
+    );
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fir_rattle_horiz_conv_u8x1_base(
+    src: &[u8],
+    src_width: usize,
+    src_y_offset: usize,
+    dst: &mut [u8],
+    dst_width: usize,
+    height: usize,
+    starts: &[u32],
+    offsets: &[u32],
+    sizes: &[u32],
+    weights: &[i16],
+    precision: u8,
+)
+    requires {
+        (1 ≤ precision)
+        × (precision ≤ 30)
+        × (src_y_offset + height ≤ 1073741824)
+        × ((src_y_offset + height) * src_width ≤ length src.now)
+        × (height * dst_width ≤ length dst.old)
+        × (dst_width ≤ length starts.now)
+        × (dst_width ≤ length offsets.now)
+        × (dst_width ≤ length sizes.now)
+        × specs.ValidPlan1D starts.now offsets.now sizes.now (length weights.now) src_width dst_width
+    }
+    ensures { length dst.new ≡ length dst.old }
+{
+    fast_image_resize_base::horiz_conv_u8x1_base(
+        src,
+        src_width,
+        src_y_offset,
+        dst,
+        dst_width,
+        height,
+        starts,
+        offsets,
+        sizes,
+        weights,
+        precision,
+    );
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fir_rattle_horiz_conv_u16x1_base(
+    src: &[u16],
+    src_width: usize,
+    src_y_offset: usize,
+    dst: &mut [u16],
+    dst_width: usize,
+    height: usize,
+    starts: &[u32],
+    offsets: &[u32],
+    sizes: &[u32],
+    weights: &[i32],
+    precision: u8,
+)
+    requires {
+        (1 ≤ precision)
+        × (precision ≤ 62)
+        × (src_y_offset + height ≤ 1073741824)
+        × ((src_y_offset + height) * src_width ≤ length src.now)
+        × (height * dst_width ≤ length dst.old)
+        × (dst_width ≤ length starts.now)
+        × (dst_width ≤ length offsets.now)
+        × (dst_width ≤ length sizes.now)
+        × specs.ValidPlan1D starts.now offsets.now sizes.now (length weights.now) src_width dst_width
+    }
+    ensures { length dst.new ≡ length dst.old }
+{
+    fast_image_resize_base::horiz_conv_u16x1_base(
+        src,
+        src_width,
+        src_y_offset,
+        dst,
+        dst_width,
+        height,
+        starts,
+        offsets,
+        sizes,
+        weights,
+        precision,
+    );
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fir_rattle_vert_conv_u16_base(
+    src: &[u16],
+    src_width: usize,
+    src_height: usize,
+    x_offset: usize,
+    dst: &mut [u16],
+    dst_width: usize,
+    dst_height: usize,
+    starts: &[u32],
+    offsets: &[u32],
+    sizes: &[u32],
+    weights: &[i32],
+    precision: u8,
+)
+    requires {
+        (1 ≤ precision)
+        × (precision ≤ 62)
+        × (x_offset + dst_width ≤ src_width)
+        × (src_height * src_width ≤ length src.now)
+        × (dst_height * dst_width ≤ length dst.old)
+        × (dst_height ≤ length starts.now)
+        × (dst_height ≤ length offsets.now)
+        × (dst_height ≤ length sizes.now)
+        × specs.ValidPlan1D starts.now offsets.now sizes.now (length weights.now) src_height dst_height
+    }
+    ensures { length dst.new ≡ length dst.old }
+{
+    fast_image_resize_base::vert_conv_u16_base(
+        src,
+        src_width,
+        src_height,
+        x_offset,
+        dst,
+        dst_width,
+        dst_height,
+        starts,
+        offsets,
+        sizes,
+        weights,
+        precision,
+    );
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fir_rattle_horiz_conv_f32x1_base(
+    src: &[f32],
+    src_width: usize,
+    src_y_offset: usize,
+    dst: &mut [f32],
+    dst_width: usize,
+    height: usize,
+    starts: &[u32],
+    offsets: &[u32],
+    sizes: &[u32],
+    weights: &[f64],
+)
+    requires {
+        (src_y_offset + height ≤ 1073741824)
+        × ((src_y_offset + height) * src_width ≤ length src.now)
+        × (height * dst_width ≤ length dst.old)
+        × (dst_width ≤ length starts.now)
+        × (dst_width ≤ length offsets.now)
+        × (dst_width ≤ length sizes.now)
+        × specs.ValidPlan1D starts.now offsets.now sizes.now (length weights.now) src_width dst_width
+    }
+    ensures { length dst.new ≡ length dst.old }
+{
+    fast_image_resize_base::horiz_conv_f32x1_base(
+        src,
+        src_width,
+        src_y_offset,
+        dst,
+        dst_width,
+        height,
+        starts,
+        offsets,
+        sizes,
+        weights,
+    );
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fir_rattle_vert_conv_f32_base(
+    src: &[f32],
+    src_width: usize,
+    src_height: usize,
+    x_offset: usize,
+    dst: &mut [f32],
+    dst_width: usize,
+    dst_height: usize,
+    starts: &[u32],
+    offsets: &[u32],
+    sizes: &[u32],
+    weights: &[f64],
+)
+    requires {
+        (x_offset + dst_width ≤ src_width)
+        × (src_height * src_width ≤ length src.now)
+        × (dst_height * dst_width ≤ length dst.old)
+        × (dst_height ≤ length starts.now)
+        × (dst_height ≤ length offsets.now)
+        × (dst_height ≤ length sizes.now)
+        × specs.ValidPlan1D starts.now offsets.now sizes.now (length weights.now) src_height dst_height
+    }
+    ensures { length dst.new ≡ length dst.old }
+{
+    fast_image_resize_base::vert_conv_f32_base(
+        src,
+        src_width,
+        src_height,
+        x_offset,
+        dst,
+        dst_width,
+        dst_height,
+        starts,
+        offsets,
+        sizes,
+        weights,
+    );
+}
+
+// ============================================================================
+// Roofline-optimized proved AVX2 SIMD kernels (`fast_image_resize_opt`)
+// ============================================================================
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fir_rattle_vert_conv_u8_opt(
+    src: &[u8],
+    src_row_bytes: usize,
+    src_height: usize,
+    x_byte_offset: usize,
+    dst: &mut [u8],
+    dst_row_bytes: usize,
+    dst_height: usize,
+    starts: &[u32],
+    offsets: &[u32],
+    sizes: &[u32],
+    weights: &[i16],
+    precision: u8,
+)
+    requires {
+        (1 ≤ precision)
+        × (precision ≤ 30)
+        × (x_byte_offset + dst_row_bytes ≤ src_row_bytes)
+        × (src_height * src_row_bytes ≤ length src.now)
+        × (dst_height * dst_row_bytes ≤ length dst.old)
+        × (dst_height ≤ length starts.now)
+        × (dst_height ≤ length offsets.now)
+        × (dst_height ≤ length sizes.now)
+        × specs.ValidPlan1D starts.now offsets.now sizes.now (length weights.now) src_height dst_height
+    }
+    ensures { length dst.new ≡ length dst.old }
+{
+    fast_image_resize_opt::vert_conv_u8_opt(
+        src,
+        src_row_bytes,
+        src_height,
+        x_byte_offset,
+        dst,
+        dst_row_bytes,
+        dst_height,
+        starts,
+        offsets,
+        sizes,
+        weights,
+        precision,
+    );
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fir_rattle_horiz_conv_u8x4_opt(
+    src: &[u8],
+    src_width: usize,
+    src_y_offset: usize,
+    dst: &mut [u8],
+    dst_width: usize,
+    height: usize,
+    starts: &[u32],
+    offsets: &[u32],
+    sizes: &[u32],
+    weights: &[i16],
+    precision: u8,
+)
+    requires {
+        (1 ≤ precision)
+        × (precision ≤ 30)
+        × (src_width ≤ 268435456)
+        × (dst_width ≤ 268435456)
+        × (src_y_offset + height ≤ 1073741824)
+        × ((src_y_offset + height) * (src_width * 4) ≤ length src.now)
+        × (height * (dst_width * 4) ≤ length dst.old)
+        × (dst_width ≤ length starts.now)
+        × (dst_width ≤ length offsets.now)
+        × (dst_width ≤ length sizes.now)
+        × specs.ValidPlan1D starts.now offsets.now sizes.now (length weights.now) src_width dst_width
+    }
+    ensures { length dst.new ≡ length dst.old }
+{
+    fast_image_resize_opt::horiz_conv_u8x4_opt(
+        src,
+        src_width,
+        src_y_offset,
+        dst,
+        dst_width,
+        height,
+        starts,
+        offsets,
+        sizes,
+        weights,
+        precision,
+    );
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fir_rattle_horiz_conv_u8x1_opt(
+    src: &[u8],
+    src_width: usize,
+    src_y_offset: usize,
+    dst: &mut [u8],
+    dst_width: usize,
+    height: usize,
+    starts: &[u32],
+    offsets: &[u32],
+    sizes: &[u32],
+    weights: &[i16],
+    precision: u8,
+)
+    requires {
+        (1 ≤ precision)
+        × (precision ≤ 30)
+        × (src_y_offset + height ≤ 1073741824)
+        × ((src_y_offset + height) * src_width ≤ length src.now)
+        × (height * dst_width ≤ length dst.old)
+        × (dst_width ≤ length starts.now)
+        × (dst_width ≤ length offsets.now)
+        × (dst_width ≤ length sizes.now)
+        × specs.ValidPlan1D starts.now offsets.now sizes.now (length weights.now) src_width dst_width
+    }
+    ensures { length dst.new ≡ length dst.old }
+{
+    fast_image_resize_opt::horiz_conv_u8x1_opt(
+        src,
+        src_width,
+        src_y_offset,
+        dst,
+        dst_width,
+        height,
+        starts,
+        offsets,
+        sizes,
+        weights,
+        precision,
+    );
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fir_rattle_horiz_conv_u16x1_opt(
+    src: &[u16],
+    src_width: usize,
+    src_y_offset: usize,
+    dst: &mut [u16],
+    dst_width: usize,
+    height: usize,
+    starts: &[u32],
+    offsets: &[u32],
+    sizes: &[u32],
+    weights: &[i32],
+    precision: u8,
+)
+    requires {
+        (1 ≤ precision)
+        × (precision ≤ 62)
+        × (src_y_offset + height ≤ 1073741824)
+        × ((src_y_offset + height) * src_width ≤ length src.now)
+        × (height * dst_width ≤ length dst.old)
+        × (dst_width ≤ length starts.now)
+        × (dst_width ≤ length offsets.now)
+        × (dst_width ≤ length sizes.now)
+        × specs.ValidPlan1D starts.now offsets.now sizes.now (length weights.now) src_width dst_width
+    }
+    ensures { length dst.new ≡ length dst.old }
+{
+    fast_image_resize_opt::horiz_conv_u16x1_opt(
+        src,
+        src_width,
+        src_y_offset,
+        dst,
+        dst_width,
+        height,
+        starts,
+        offsets,
+        sizes,
+        weights,
+        precision,
+    );
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fir_rattle_vert_conv_u16_opt(
+    src: &[u16],
+    src_width: usize,
+    src_height: usize,
+    x_offset: usize,
+    dst: &mut [u16],
+    dst_width: usize,
+    dst_height: usize,
+    starts: &[u32],
+    offsets: &[u32],
+    sizes: &[u32],
+    weights: &[i32],
+    precision: u8,
+)
+    requires {
+        (1 ≤ precision)
+        × (precision ≤ 62)
+        × (x_offset + dst_width ≤ src_width)
+        × (src_height * src_width ≤ length src.now)
+        × (dst_height * dst_width ≤ length dst.old)
+        × (dst_height ≤ length starts.now)
+        × (dst_height ≤ length offsets.now)
+        × (dst_height ≤ length sizes.now)
+        × specs.ValidPlan1D starts.now offsets.now sizes.now (length weights.now) src_height dst_height
+    }
+    ensures { length dst.new ≡ length dst.old }
+{
+    fast_image_resize_opt::vert_conv_u16_opt(
+        src,
+        src_width,
+        src_height,
+        x_offset,
+        dst,
+        dst_width,
+        dst_height,
+        starts,
+        offsets,
+        sizes,
+        weights,
+        precision,
+    );
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fir_rattle_horiz_conv_f32x1_opt(
+    src: &[f32],
+    src_width: usize,
+    src_y_offset: usize,
+    dst: &mut [f32],
+    dst_width: usize,
+    height: usize,
+    starts: &[u32],
+    offsets: &[u32],
+    sizes: &[u32],
+    weights: &[f64],
+)
+    requires {
+        (src_y_offset + height ≤ 1073741824)
+        × ((src_y_offset + height) * src_width ≤ length src.now)
+        × (height * dst_width ≤ length dst.old)
+        × (dst_width ≤ length starts.now)
+        × (dst_width ≤ length offsets.now)
+        × (dst_width ≤ length sizes.now)
+        × specs.ValidPlan1D starts.now offsets.now sizes.now (length weights.now) src_width dst_width
+    }
+    ensures { length dst.new ≡ length dst.old }
+{
+    fast_image_resize_opt::horiz_conv_f32x1_opt(
+        src,
+        src_width,
+        src_y_offset,
+        dst,
+        dst_width,
+        height,
+        starts,
+        offsets,
+        sizes,
+        weights,
+    );
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fir_rattle_vert_conv_f32_opt(
+    src: &[f32],
+    src_width: usize,
+    src_height: usize,
+    x_offset: usize,
+    dst: &mut [f32],
+    dst_width: usize,
+    dst_height: usize,
+    starts: &[u32],
+    offsets: &[u32],
+    sizes: &[u32],
+    weights: &[f64],
+)
+    requires {
+        (x_offset + dst_width ≤ src_width)
+        × (src_height * src_width ≤ length src.now)
+        × (dst_height * dst_width ≤ length dst.old)
+        × (dst_height ≤ length starts.now)
+        × (dst_height ≤ length offsets.now)
+        × (dst_height ≤ length sizes.now)
+        × specs.ValidPlan1D starts.now offsets.now sizes.now (length weights.now) src_height dst_height
+    }
+    ensures { length dst.new ≡ length dst.old }
+{
+    fast_image_resize_opt::vert_conv_f32_opt(
+        src,
+        src_width,
+        src_height,
+        x_offset,
+        dst,
+        dst_width,
+        dst_height,
+        starts,
+        offsets,
+        sizes,
+        weights,
+    );
+}

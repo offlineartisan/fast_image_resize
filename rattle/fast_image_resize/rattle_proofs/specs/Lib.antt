@@ -1,0 +1,1 @@
+pub from Rattle.fast_image_resize_base.specs use ValidPlan1D

@@ -1,0 +1,22 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from Rattle.dsp_core.specs.Lemmas.Canon use canon
+from Rattle.fast_image_resize_base.crate.needs use plan_entry-returns-goal
+from native.Nat use add-mul, mul-le-mul_right
+from std.Path use ◌∙◌, ◌≡◌
+
+pub span_step_bound : (r h w : ℕ) → r < h → r * w + w ≤ h * w
+span_step_bound r h w lt =
+    let h1 : (r + 1) * w ≤ h * w = mul-le-mul_right w omega in
+    let h2 : (r + 1) * w ≡ r * w + w = add-mul r 1 w ∙ omega in
+    omega only (h1, h2)
+
+pub ruleset default_tactic = (with_elements, auto, canon, span_step_bound)
+
+pub plan_entry-returns {𝓁} : plan_entry-returns-goal {𝓁}
+plan_entry-returns known =
+    let bounds = known.requires.4 known.args.idx known.requires.0 in
+    grind (with_elements, bounds)

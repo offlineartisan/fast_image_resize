@@ -1,0 +1,17 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "fast_image_resize_opt",
+    deps = [
+        "//dsp_core",
+        "//fast_image_resize/base:fast_image_resize_base",
+        "@rattle//library/std",
+    ],
+    visibility = ["//fast_image_resize:__subpackages__"],
+)
+
+rattle_test(
+    name = "fast_image_resize_opt_test",
+    size = "small",
+    crate = ":fast_image_resize_opt",
+)

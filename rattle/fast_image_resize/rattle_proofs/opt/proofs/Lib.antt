@@ -1,0 +1,135 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from Rattle.core.specs.Lemmas.Numbers.Simd use lanes
+from Rattle.core.specs.Numbers.Simd use
+    i32 as lane_i32_ops, i64 as lane_i64_ops, u16 as lane_u16_ops, u8 as lane_u8_ops
+from Rattle.dsp_core.specs.Lemmas.Canon use canon
+from Rattle.dsp_core.specs.Lemmas.SimdLanes use get_or-map-lt, simd_z_op
+from Rattle.dsp_core.specs.Lemmas.SimdLanes64 use simd_add64_rc, simd_mul64
+use Rattle.fast_image_resize_opt.crate.needs
+from Rattle.fast_image_resize_opt.specs use lane_u, lane_z
+from RattleIntegers.Integer use pos, ℤ
+from native.List use get_or, replicate
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+fir_rep_lane : {A : Type 0} (n l : ℕ) (v d : A) → l < n → get_or (replicate n v) l d ≡ v
+unfolding replicate
+fir_rep_lane zero _ _ _ lt = absurd (omega lt)
+fir_rep_lane (suc _) zero _ _ _ = refl
+fir_rep_lane (suc n) (suc l) v d lt = fir_rep_lane n l v d (omega lt)
+
+pub ruleset default_tactic = (with_elements, auto, lanes, canon)
+
+-- ============================================================================
+-- 1. Proved Regime A (0 LSB exact) U8 / i32x8 & i32x4 SIMD Primitives
+-- ============================================================================
+
+pub mac_u8_i32x8-returns {𝓁} : needs.mac_u8_i32x8-returns-goal {𝓁}
+mac_u8_i32x8-returns known l lt =
+    let hcast : lane_z known.cast-si.result l ≡ lane_i32_ops.from_number (pos (lane_u known.args.s l)) =
+        ap (λ xs. get_or xs l (pos 0)) known.cast-si.ensures.value
+        ∙ get_or-map-lt (λ x. lane_i32_ops.from_number (pos x)) known.args.s l 0 (pos 0) omega in
+    let hwrap : lane_i32_ops.from_number (pos (lane_u known.args.s l)) ≡ pos (lane_u known.args.s l) =
+        grind (lanes, known.ranges.s-lanes l lt) in
+    let hmul = simd_z_op lane_i32_ops.mul known.cast-si.result known.args.k known.mul-prod.result l known.mul-prod.ensures.value omega omega in
+    let hadd = simd_z_op lane_i32_ops.add known.args.acc known.mul-prod.result known.add.result l known.add.ensures.value omega omega in
+    grind_qf only (hcast, hwrap, hmul, hadd)
+
+pub mac_u8_i32x4-returns {𝓁} : needs.mac_u8_i32x4-returns-goal {𝓁}
+mac_u8_i32x4-returns known l lt =
+    let hcast : lane_z known.cast-si.result l ≡ lane_i32_ops.from_number (pos (lane_u known.args.s l)) =
+        ap (λ xs. get_or xs l (pos 0)) known.cast-si.ensures.value
+        ∙ get_or-map-lt (λ x. lane_i32_ops.from_number (pos x)) known.args.s l 0 (pos 0) omega in
+    let hwrap : lane_i32_ops.from_number (pos (lane_u known.args.s l)) ≡ pos (lane_u known.args.s l) =
+        grind (lanes, known.ranges.s-lanes l lt) in
+    let hmul = simd_z_op lane_i32_ops.mul known.cast-si.result known.args.k known.mul-prod.result l known.mul-prod.ensures.value omega omega in
+    let hadd = simd_z_op lane_i32_ops.add known.args.acc known.mul-prod.result known.add.result l known.add.ensures.value omega omega in
+    grind_qf only (hcast, hwrap, hmul, hadd)
+
+pub clip_u8_i32x8-returns {𝓁} : needs.clip_u8_i32x8-returns-goal {𝓁}
+clip_u8_i32x8-returns known l lt =
+    let hp : lane_z known.args.vprec l ≡ pos known.args.precision = known.requires.2 l lt in
+    let hshr = simd_z_op lane_i32_ops.shr known.args.v known.args.vprec known.shr-shifted.result l known.shr-shifted.ensures.value omega omega in
+    let h0 : lane_z known.splat.result l ≡ pos 0 =
+        ap (λ xs. get_or xs l (pos 0)) known.splat.ensures.value ∙ fir_rep_lane 8 l (pos 0) (pos 0) lt in
+    let hlo = simd_z_op lane_i32_ops.max known.shr-shifted.result known.splat.result known.simd_max-lo.result l known.simd_max-lo.ensures.value omega omega in
+    let h255 : lane_z known.splat-2.result l ≡ pos 255 =
+        ap (λ xs. get_or xs l (pos 0)) known.splat-2.ensures.value ∙ fir_rep_lane 8 l (pos 255) (pos 0) lt in
+    let hhi = simd_z_op lane_i32_ops.min known.simd_max-lo.result known.splat-2.result known.simd_min-hi.result l known.simd_min-hi.ensures.value omega omega in
+    let hcast : lane_u known.cast.result l ≡ lane_u8_ops.from_number (lane_z known.simd_min-hi.result l) =
+        ap (λ xs. get_or xs l 0) known.cast.ensures.value
+        ∙ get_or-map-lt lane_u8_ops.from_number known.simd_min-hi.result l (pos 0) 0 omega in
+    grind_qf only (hp, hshr, h0, hlo, h255, hhi, hcast)
+
+pub clip_u8_i32x4-returns {𝓁} : needs.clip_u8_i32x4-returns-goal {𝓁}
+clip_u8_i32x4-returns known l lt =
+    let hp : lane_z known.args.vprec l ≡ pos known.args.precision = known.requires.2 l lt in
+    let hshr = simd_z_op lane_i32_ops.shr known.args.v known.args.vprec known.shr-shifted.result l known.shr-shifted.ensures.value omega omega in
+    let h0 : lane_z known.splat.result l ≡ pos 0 =
+        ap (λ xs. get_or xs l (pos 0)) known.splat.ensures.value ∙ fir_rep_lane 4 l (pos 0) (pos 0) lt in
+    let hlo = simd_z_op lane_i32_ops.max known.shr-shifted.result known.splat.result known.simd_max-lo.result l known.simd_max-lo.ensures.value omega omega in
+    let h255 : lane_z known.splat-2.result l ≡ pos 255 =
+        ap (λ xs. get_or xs l (pos 0)) known.splat-2.ensures.value ∙ fir_rep_lane 4 l (pos 255) (pos 0) lt in
+    let hhi = simd_z_op lane_i32_ops.min known.simd_max-lo.result known.splat-2.result known.simd_min-hi.result l known.simd_min-hi.ensures.value omega omega in
+    let hcast : lane_u known.cast.result l ≡ lane_u8_ops.from_number (lane_z known.simd_min-hi.result l) =
+        ap (λ xs. get_or xs l 0) known.cast.ensures.value
+        ∙ get_or-map-lt lane_u8_ops.from_number known.simd_min-hi.result l (pos 0) 0 omega in
+    grind_qf only (hp, hshr, h0, hlo, h255, hhi, hcast)
+
+pub fold_i32x8_to_i32x4-returns {𝓁} : needs.fold_i32x8_to_i32x4-returns-goal {𝓁}
+fold_i32x8_to_i32x4-returns known zero _ =
+    let hadd = simd_z_op lane_i32_ops.add known.from_array-lo.result known.from_array-hi.result known.add.result 0 known.add.ensures.value omega omega in
+    grind (with_elements, hadd, known.to_array-a.ensures.value, known.from_array-lo.ensures.value, known.from_array-hi.ensures.value)
+fold_i32x8_to_i32x4-returns known (suc zero) _ =
+    let hadd = simd_z_op lane_i32_ops.add known.from_array-lo.result known.from_array-hi.result known.add.result 1 known.add.ensures.value omega omega in
+    grind (with_elements, hadd, known.to_array-a.ensures.value, known.from_array-lo.ensures.value, known.from_array-hi.ensures.value)
+fold_i32x8_to_i32x4-returns known (suc (suc zero)) _ =
+    let hadd = simd_z_op lane_i32_ops.add known.from_array-lo.result known.from_array-hi.result known.add.result 2 known.add.ensures.value omega omega in
+    grind (with_elements, hadd, known.to_array-a.ensures.value, known.from_array-lo.ensures.value, known.from_array-hi.ensures.value)
+fold_i32x8_to_i32x4-returns known (suc (suc (suc zero))) _ =
+    let hadd = simd_z_op lane_i32_ops.add known.from_array-lo.result known.from_array-hi.result known.add.result 3 known.add.ensures.value omega omega in
+    grind (with_elements, hadd, known.to_array-a.ensures.value, known.from_array-lo.ensures.value, known.from_array-hi.ensures.value)
+fold_i32x8_to_i32x4-returns _ (suc (suc (suc (suc _)))) lt = absurd (omega lt)
+
+-- ============================================================================
+-- 2. Proved Regime A (0 LSB exact) U16 / i64x4 SIMD Primitives
+-- ============================================================================
+
+pub mac_u16_i64x4-returns {𝓁} : needs.mac_u16_i64x4-returns-goal {𝓁}
+mac_u16_i64x4-returns known l lt =
+    let hcast : lane_z known.cast-si.result l ≡ lane_i64_ops.from_number (pos (lane_u known.args.s l)) =
+        ap (λ xs. get_or xs l (pos 0)) known.cast-si.ensures.value
+        ∙ get_or-map-lt (λ x. lane_i64_ops.from_number (pos x)) known.args.s l 0 (pos 0) omega in
+    let hwrap : lane_i64_ops.from_number (pos (lane_u known.args.s l)) ≡ pos (lane_u known.args.s l) =
+        grind (lanes, known.ranges.s-lanes l lt) in
+    let hmul = simd_z_op lane_i64_ops.mul known.cast-si.result known.args.k known.mul-prod.result l known.mul-prod.ensures.value omega omega in
+    let hadd = simd_z_op lane_i64_ops.add known.args.acc known.mul-prod.result known.add.result l known.add.ensures.value omega omega in
+    grind_qf only (hcast, hwrap, hmul, hadd)
+
+pub clip_u16_i64x4-returns {𝓁} : needs.clip_u16_i64x4-returns-goal {𝓁}
+clip_u16_i64x4-returns known l lt =
+    let hp : lane_z known.args.vprec l ≡ pos known.args.precision = known.requires.2 l lt in
+    let hshr = simd_z_op lane_i64_ops.shr known.args.v known.args.vprec known.shr-shifted.result l known.shr-shifted.ensures.value omega omega in
+    let h0 : lane_z known.splat.result l ≡ pos 0 =
+        ap (λ xs. get_or xs l (pos 0)) known.splat.ensures.value ∙ fir_rep_lane 4 l (pos 0) (pos 0) lt in
+    let hlo = simd_z_op lane_i64_ops.max known.shr-shifted.result known.splat.result known.simd_max-lo.result l known.simd_max-lo.ensures.value omega omega in
+    let h65535 : lane_z known.splat-2.result l ≡ pos 65535 =
+        ap (λ xs. get_or xs l (pos 0)) known.splat-2.ensures.value ∙ fir_rep_lane 4 l (pos 65535) (pos 0) lt in
+    let hhi = simd_z_op lane_i64_ops.min known.simd_max-lo.result known.splat-2.result known.simd_min-hi.result l known.simd_min-hi.ensures.value omega omega in
+    let hcast : lane_u known.cast.result l ≡ lane_u16_ops.from_number (lane_z known.simd_min-hi.result l) =
+        ap (λ xs. get_or xs l 0) known.cast.ensures.value
+        ∙ get_or-map-lt lane_u16_ops.from_number known.simd_min-hi.result l (pos 0) 0 omega in
+    grind_qf only (hp, hshr, h0, hlo, h65535, hhi, hcast)
+
+-- ============================================================================
+-- 3. Proved Regime B (0 ULP exact non-FMA) f64x4 MAC Theorem
+-- ============================================================================
+
+pub mac_f64x4-returns {𝓁} : needs.mac_f64x4-returns-goal {𝓁}
+mac_f64x4-returns known l lt =
+    let hmul = simd_mul64 known.args.s known.args.k known.mul-prod.result l known.mul-prod.ensures.value (omega lt) (omega lt) in
+    let hadd = simd_add64_rc known.args.acc known.mul-prod.result known.add.result l known.add.ensures.value (omega lt) (omega lt) in
+    grind_qf only (hmul, hadd)
